@@ -230,13 +230,16 @@ mod tests {
     }
 
     #[test]
-    fn install_script_refuses_termy_x_and_checks_hashes() {
-        let script = include_str!("../../../../scripts/windows/install-termy-xl.ps1");
-        assert!(script.contains("Refusing to rewrite"));
-        assert!(script.contains("termy-7154b8a5.exe"));
-        assert!(script.contains("Get-FileHash"));
-        assert!(script.contains(".bak"));
-        assert!(script.contains("trends_desk.exe"));
+    fn install_script_installs_one_termy_and_refuses_x_exe() {
+        let script = include_str!("../../../../scripts/windows/install-unified.ps1");
+        assert!(script.contains("termy.exe"));
+        assert!(script.contains("Refusing to install a file named x.exe"));
+        assert!(script.contains("Termy XL"));
+        assert!(script.contains("TermyXUnified"));
+        assert!(script.contains("ignition"));
+        assert!(script.contains("does not copy an account"));
+        let forwarder = include_str!("../../../../scripts/windows/install-termy-xl.ps1");
+        assert!(forwarder.contains("install-unified.ps1"));
     }
 
     #[test]

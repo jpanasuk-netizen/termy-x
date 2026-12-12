@@ -1,9 +1,11 @@
 //! The dedicated desk Chrome.
 //!
 //! Ignition reads run in their own Chrome profile
-//! (`%LOCALAPPDATA%\Ignition\desk-chrome`), launched minimized and parked
+//! (`%LOCALAPPDATA%\Termy\desk-chrome`), launched minimized and parked
 //! off-screen, so they never open, close, or focus anything in your
-//! everyday Chrome. On exit we kill only the instance we started.
+//! everyday Chrome. A profile already in `%LOCALAPPDATA%\Ignition` or
+//! `%LOCALAPPDATA%\Termy XL` is copied forward. On exit we kill only the
+//! instance we started.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,10 +20,11 @@ const PLACEHOLDER_MAX_BYTES: u64 = 64;
 const REAL_STORE_MIN_BYTES: u64 = 512;
 const SAME_PASS_WINDOW: Duration = Duration::from_secs(2);
 
-/// `%LOCALAPPDATA%\Ignition\desk-chrome` — the desk profile's user-data-dir.
+/// `%LOCALAPPDATA%\Termy\desk-chrome` — the desk profile's user-data-dir.
 pub fn desk_chrome_dir() -> Option<PathBuf> {
     let base = dirs::data_local_dir()?;
-    let dir = base.join("Ignition").join("desk-chrome");
+    let dir = base.join("Termy").join("desk-chrome");
+    migrate_legacy_profile(&base.join("Ignition").join("desk-chrome"), &dir);
     migrate_legacy_profile(&base.join("Termy XL").join("desk-chrome"), &dir);
     Some(dir)
 }
@@ -140,7 +143,9 @@ pub fn launch_desk_chrome() -> Option<Child> {
         .stderr(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
-    command.spawn().ok()
+    let child = command.spawn().ok()?;
+    termy_x::io::adopt_helper(&child);
+    Some(child)
 }
 
 /// Kill only the Chrome instance we launched (and its child processes).

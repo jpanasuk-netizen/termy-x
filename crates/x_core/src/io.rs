@@ -430,6 +430,102 @@ mod win32 {
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe"))
     }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attrs: *mut c_void, name: *const u16) -> Hwnd;
+        fn SetInformationJobObject(job: Hwnd, class: i32, info: *const c_void, len: u32) -> Bool;
+        fn AssignProcessToJobObject(job: Hwnd, process: Hwnd) -> Bool;
+    }
+
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The job handle lives for the
+    /// process, so helpers in it die when Termy exits, including node and
+    /// Python children of a CLI shim.
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+    #[repr(C)]
+    struct JobBasicLimits {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct JobExtendedLimits {
+        basic: JobBasicLimits,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    unsafe fn create_helper_job() -> Option<isize> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let limits = JobExtendedLimits {
+                basic: JobBasicLimits {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: KILL_ON_JOB_CLOSE,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_counters: [0; 6],
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let set = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const limits).cast(),
+                std::mem::size_of::<JobExtendedLimits>() as u32,
+            );
+            if set == 0 {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(job as isize)
+        }
+    }
+
+    fn helper_job() -> Option<Hwnd> {
+        use std::sync::OnceLock;
+        static JOB: OnceLock<isize> = OnceLock::new();
+        let raw = *JOB.get_or_init(|| unsafe { create_helper_job().unwrap_or(0) });
+        if raw == 0 { None } else { Some(raw as Hwnd) }
+    }
+
+    pub fn assign_helper(pid: u32) {
+        let Some(job) = helper_job() else {
+            return;
+        };
+        unsafe {
+            // PROCESS_SET_QUOTA | PROCESS_TERMINATE, required to join a job.
+            let process = OpenProcess(0x0100 | 0x0001, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            let _ = AssignProcessToJobObject(job, process);
+            let _ = CloseHandle(process);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -716,6 +812,19 @@ fn hide_console(command: &mut Command) {
     }
 }
 
+/// Put a helper this process started into a job that ends when Termy ends.
+/// Do not pass a user shell, or a browser the user opened themselves.
+pub fn adopt_helper(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        win32::assign_helper(child.id());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+    }
+}
+
 /// After the child exits, its pipes normally close at once. A
 /// grandchild that inherited them (a CLI daemon, a browser helper)
 /// can hold them open forever; joining the reader threads unbounded
@@ -737,6 +846,7 @@ fn output_with_timeout(mut command: Command, timeout: Duration) -> Result<Comman
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    adopt_helper(&child);
     let out_rx = spawn_pipe_reader(child.stdout.take());
     let err_rx = spawn_pipe_reader(child.stderr.take());
     let started = Instant::now();
@@ -806,13 +916,13 @@ fn kill_process_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
         let pid = child.id().to_string();
-        let killed = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid])
+        let mut kill = Command::new("taskkill");
+        kill.args(["/T", "/F", "/PID", &pid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+            .stderr(Stdio::null());
+        hide_console(&mut kill);
+        let killed = kill.status().is_ok_and(|status| status.success());
         if !killed {
             let _ = child.kill();
         }

@@ -481,10 +481,13 @@ impl TerminalView {
             .tabs
             .get(self.session.active_tab)
             .map_or(0, |tab| tab.panes.len());
-        // The docked X panel reserves width on the right like the sidebars, so
-        // toggling it (Ctrl+Shift+X) reflows the grid instead of painting over it.
-        let total_sidebar_width =
-            sidebar_width + self.workspace_sidebar_width() + self.x_panel_reserved_width();
+        // The X panel, the Ignition dock, and the mode rail reserve width on
+        // the right. Toggling them reflows the grid. The OS window is not resized.
+        self.sync_ignition_dock_width(viewport_width, cx);
+        let total_sidebar_width = sidebar_width
+            + self.workspace_sidebar_width()
+            + self.x_panel_reserved_width()
+            + self.mode_rail_reserved_width();
         let resize_signature = self.terminal_resize_signature(
             viewport_width,
             viewport_height,

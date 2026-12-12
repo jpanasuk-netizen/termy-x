@@ -1050,7 +1050,10 @@ fn plugin_file_digests_are_cached_for_settled_files() {
     assert_eq!(digest_of_listed_file(temp.path()), fresh);
 
     // Same path, length and restored modification time: the status-change
-    // time still tells the edit apart.
+    // time still tells the edit apart. A coarse clock can stamp both writes
+    // with one ctime when they land in the same tick, so wait one out.
+    #[cfg(unix)]
+    std::thread::sleep(Duration::from_millis(20));
     #[cfg(unix)]
     assert_eq!(
         digest("export const value = 2;", Some(settled)),

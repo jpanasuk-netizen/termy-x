@@ -171,9 +171,11 @@ fn fit_bounds_to_display(window: Bounds<Pixels>, display: Bounds<Pixels>) -> Bou
 }
 
 fn persisted_window_mode(mode: WindowMode) -> WindowMode {
+    // Launch windowed. A previous maximize or fullscreen is remembered only
+    // as the restore size, so the app does not open maximized.
     match mode {
-        WindowMode::Fullscreen => WindowMode::Windowed,
-        other => other,
+        WindowMode::Fullscreen | WindowMode::Maximized => WindowMode::Windowed,
+        WindowMode::Windowed => WindowMode::Windowed,
     }
 }
 
@@ -275,14 +277,14 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_is_not_restored_as_a_rude_fullscreen_window() {
+    fn fullscreen_and_maximized_restore_as_a_window() {
         assert_eq!(
             persisted_window_mode(WindowMode::Fullscreen),
             WindowMode::Windowed
         );
         assert_eq!(
             persisted_window_mode(WindowMode::Maximized),
-            WindowMode::Maximized
+            WindowMode::Windowed
         );
         assert_eq!(
             persisted_window_mode(WindowMode::Windowed),

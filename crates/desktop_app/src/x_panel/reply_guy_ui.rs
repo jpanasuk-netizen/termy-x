@@ -106,6 +106,9 @@ pub enum XAskEvent {
     },
     /// Read the ask pane's scrollback after `marker`.
     Grab { marker: String, quiet: bool },
+    /// Dock Ignition in the Termy window. The host handles this; a panel
+    /// with no host (the preview) ignores it.
+    OpenIgnition,
 }
 
 impl gpui_kit::EventEmitter<XAskEvent> for XPanel {}

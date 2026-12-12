@@ -819,6 +819,7 @@ fn spawn_cli_timeout(
     apply_hidden_command(&mut command);
     let _ = command.stdin(std::process::Stdio::null());
     let child = command.spawn().map_err(|_| missing)?;
+    crate::io::adopt_helper(&child);
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

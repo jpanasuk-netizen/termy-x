@@ -215,11 +215,7 @@ impl TerminalView {
                 self.open_x_section(termy::x_panel::XSection::Research, cx);
             }
             CommandAction::OpenTrendsDesk => {
-                if let Err(error) =
-                    termy::trends_desk::open_in(cx, termy::trends_desk::DeskOptions::default())
-                {
-                    log::error!("Ignition did not open: {error}");
-                }
+                self.open_trends_desk(cx);
             }
             _ if shortcuts_suspended => {}
             CommandAction::OpenConfig

@@ -537,11 +537,7 @@ fn rank_hidden20(posts: Vec<SourcePost>, cap: Option<usize>) -> Vec<SourcePost> 
     filter_hidden20(posts, now, cap)
 }
 
-fn filter_hidden20(
-    posts: Vec<SourcePost>,
-    now_unix: i64,
-    cap: Option<usize>,
-) -> Vec<SourcePost> {
+fn filter_hidden20(posts: Vec<SourcePost>, now_unix: i64, cap: Option<usize>) -> Vec<SourcePost> {
     let mut fresh: Vec<SourcePost> = posts
         .into_iter()
         .filter(|post| {
@@ -687,6 +683,7 @@ fn run_hermes(
         .stderr(Stdio::piped());
     hide_console(&mut command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    crate::io::adopt_helper(&child);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_handle = thread::spawn(move || read_all(stdout));
@@ -1193,16 +1190,10 @@ mod tests {
         let top = search_args_for("ai", 20, "popular");
         let latest = search_args_for("ai", 20, "newest");
         assert!(top.windows(2).any(|pair| pair == ["--product", "top"]));
-        assert!(
-            latest
-                .windows(2)
-                .any(|pair| pair == ["--product", "live"])
-        );
+        assert!(latest.windows(2).any(|pair| pair == ["--product", "live"]));
         let hidden = search_args_for("ai", 20, HIDDEN20_SORT);
         assert!(
-            hidden
-                .windows(2)
-                .any(|pair| pair == ["--product", "live"]),
+            hidden.windows(2).any(|pair| pair == ["--product", "live"]),
             "hidden20 seeds from Live so fresh posts survive the local filter"
         );
     }

@@ -281,5 +281,10 @@ fn loading_empty_and_fresh_phases_are_distinct() {
 
 #[test]
 fn default_settings_use_cmcd() {
-    assert_eq!(DeskSettings::default().take_provider, "cmcd");
+    let settings = DeskSettings::default();
+    assert_eq!(settings.take_provider, "cmcd");
+    assert!(
+        settings.reply_as.trim().is_empty(),
+        "a fresh install has no X account baked in"
+    );
 }

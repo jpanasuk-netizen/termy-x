@@ -80,6 +80,7 @@ mod macos_file_drop;
 #[cfg(target_os = "macos")]
 mod macos_native_search;
 mod metrics;
+mod mode_rail;
 mod multiplexer_session;
 mod overlay_view;
 mod persistence;
@@ -1583,6 +1584,10 @@ pub struct TerminalView {
     x_panel: Option<gpui_kit::Entity<termy::x_panel::XPanel>>,
     x_panel_open: bool,
     x_ask: x_host::XAskHost,
+    /// Ignition hosted as a docked pane in this window.
+    trends_desk: Option<gpui_kit::Entity<termy::trends_desk::TrendsDesk>>,
+    trends_desk_open: bool,
+    trends_desk_width: f32,
     debug_overlay_stats: DebugOverlayStats,
     install_cli_available: bool,
     tab_strip: TabStripState,
@@ -2655,7 +2660,7 @@ impl TerminalView {
                 viewport_width,
                 self.effective_sidebar_width(),
                 self.workspace_sidebar_width(),
-                self.x_panel_reserved_width(),
+                self.x_panel_reserved_width() + self.mode_rail_reserved_width(),
             ),
             viewport_height - self.terminal_content_top_inset() - self.inspector_bottom_inset(),
         )
@@ -3576,6 +3581,9 @@ impl TerminalView {
             x_panel: None,
             x_panel_open: false,
             x_ask: Default::default(),
+            trends_desk: None,
+            trends_desk_open: false,
+            trends_desk_width: mode_rail::IGNITION_DOCK_PREFERRED,
             debug_overlay_stats: DebugOverlayStats::new(),
             install_cli_available: Self::install_cli_available_from_system(),
             tab_strip: TabStripState::new(config.tab_switch_modifier_hints),
@@ -3681,7 +3689,10 @@ impl TerminalView {
                     1,
                     viewport.width.into(),
                     viewport.height.into(),
-                    view.effective_sidebar_width() + view.workspace_sidebar_width(),
+                    view.effective_sidebar_width()
+                        + view.workspace_sidebar_width()
+                        + view.x_panel_reserved_width()
+                        + view.mode_rail_reserved_width(),
                     view.terminal_content_top_inset(),
                     view.padding_x,
                     view.padding_y,

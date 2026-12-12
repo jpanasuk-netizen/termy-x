@@ -1,8 +1,11 @@
-//! Ignition files. The store root is the Ignition data directory, never
-//! the Termy X config directory (`%APPDATA%\termy` or `~/.config/termy`).
+//! Ignition files. They live in one settings tree with Termy and Termy X:
+//! `{config}/termy/ignition` (`%APPDATA%\termy\ignition` on Windows).
+//! Older `%APPDATA%\Ignition` and `%APPDATA%\Termy XL` folders are copied
+//! forward once. Nothing here is a credential, and nothing already in the
+//! unified folder is overwritten.
 //!
 //! Reports are written only for a fresh OpenCLI run. History is never deleted
-//! by a failed run, and nothing here is a credential.
+//! by a failed run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +19,9 @@ pub const DATA_DIR_ENV: &str = "IGNITION_DATA_DIR";
 /// Legacy env var, still honoured so an existing launcher keeps working.
 pub const LEGACY_DATA_DIR_ENV: &str = "TERMY_XL_DATA_DIR";
 pub const DATA_FOLDER: &str = "Ignition";
+/// Subfolder of the Termy config directory. This is the one settings store
+/// for Ignition data. It is not the Termy X file set (`x.toml`, drafts).
+pub const UNIFIED_CHILD: &str = "ignition";
 /// The folder this app used before the rename. Copied forward once on first
 /// launch, so a rename never orphans the desk database, the pack, the drafts
 /// or the reports.
@@ -35,24 +41,18 @@ fn env_root(names: &[&str]) -> Option<PathBuf> {
 }
 
 /// Ignition settings root. `IGNITION_DATA_DIR` wins, then the legacy
-/// `TERMY_XL_DATA_DIR`. Otherwise `%APPDATA%\Ignition` on Windows.
+/// `TERMY_XL_DATA_DIR`. Otherwise `{Termy config}/ignition`.
 pub fn termy_xl_data_root() -> PathBuf {
     if let Some(overridden) = env_root(&[DATA_DIR_ENV, LEGACY_DATA_DIR_ENV]) {
         return overridden;
     }
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let root = base.join(DATA_FOLDER);
-    migrate_legacy_root(&base, &root);
+    let termy = crate::config::default_config_dir();
+    let root = termy.join(UNIFIED_CHILD);
+    if let Some(base) = termy.parent() {
+        migrate_legacy_root(base, &root);
+    }
     root
 }
-
-const OPTIONAL_LEGACY_FILES: &[&[&str]] = &[
-    &["content_map.json"],
-    &["viral_vault.json"],
-    &["brand_playbook.json"],
-    &["viral_operator.json"],
-    &["trends-desk", "settings.json"],
-];
 
 fn copy_file_if_missing(from: &Path, to: &Path) -> bool {
     if !from.is_file() || to.exists() {
@@ -66,60 +66,54 @@ fn copy_file_if_missing(from: &Path, to: &Path) -> bool {
     fs::copy(from, to).is_ok()
 }
 
-/// Copy a previous `Termy XL` data folder into `Ignition` the first time it
-/// runs, and backfill any missing optional files (`content_map.json`,
-/// `viral_vault.json`, `brand_playbook.json`, `viral_operator.json`,
-/// `trends-desk/settings.json`)
-/// once if absent in `Ignition` and present in `Termy XL`. Never overwrites,
-/// never deletes or renames the old folder, and never fails a launch.
+/// Copy previous `Ignition` and `Termy XL` data folders into `root`.
+/// Missing files are filled in, including nested ones such as
+/// `trends-desk/settings.json`. Nothing already present is overwritten,
+/// and the old folders are never deleted or renamed.
 pub fn migrate_legacy_root(base: &Path, root: &Path) -> bool {
-    let legacy = base.join(LEGACY_DATA_FOLDER);
-    if legacy == *root || !legacy.is_dir() {
-        return false;
-    }
-    let already_initialized = root.join("desk.db").exists() || root.join("pack.json").exists();
     let mut copied = 0usize;
-    if !already_initialized {
-        if fs::create_dir_all(root).is_err() {
-            return false;
+    for name in [DATA_FOLDER, LEGACY_DATA_FOLDER] {
+        let legacy = base.join(name);
+        if legacy == *root || !legacy.is_dir() {
+            continue;
         }
-        let Ok(entries) = fs::read_dir(&legacy) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let from = entry.path();
-            if !from.is_file() {
-                continue;
-            }
-            let Some(name) = from.file_name() else {
-                continue;
-            };
-            if copy_file_if_missing(&from, &root.join(name)) {
-                copied += 1;
-            }
+        if root.starts_with(&legacy) || legacy.starts_with(root) {
+            continue;
         }
-    }
-    for parts in OPTIONAL_LEGACY_FILES {
-        let mut from = legacy.clone();
-        let mut to = root.to_path_buf();
-        for part in *parts {
-            from.push(part);
-            to.push(part);
-        }
-        if copy_file_if_missing(&from, &to) {
-            copied += 1;
-        }
+        copied += copy_tree_if_missing(&legacy, root);
     }
     copied > 0
+}
+
+fn copy_tree_if_missing(from: &Path, to: &Path) -> usize {
+    if from.is_file() {
+        return usize::from(copy_file_if_missing(from, to));
+    }
+    if !from.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(from) else {
+        return 0;
+    };
+    let mut copied = 0usize;
+    for entry in entries.flatten() {
+        copied += copy_tree_if_missing(&entry.path(), &to.join(entry.file_name()));
+    }
+    copied
 }
 
 pub fn drafts_file(data_root: &Path) -> PathBuf {
     data_root.join("drafts.json")
 }
 
-/// True when `path` is the Termy X config directory or a child of it.
+/// True when `path` is the Termy X config directory or a child of it,
+/// other than the Ignition folder inside that same tree.
 pub fn within_termy_x_config(path: &Path) -> bool {
     let termy = crate::config::default_config_dir();
+    let ignition = termy.join(UNIFIED_CHILD);
+    if path == ignition || path.starts_with(&ignition) {
+        return false;
+    }
     path == termy || path.starts_with(&termy)
 }
 
@@ -135,11 +129,13 @@ impl DeskStore {
         }
     }
 
-    /// Open a store under a Ignition data root. Refuses the Termy X config tree.
+    /// Open a store under an Ignition data root. Refuses the Termy X file
+    /// set. The `ignition` folder inside the Termy config directory is the
+    /// unified store and is allowed.
     pub fn open_isolated(data_root: &Path) -> Result<Self, String> {
         if within_termy_x_config(data_root) || within_termy_x_config(&data_root.join(DIR_NAME)) {
             return Err(
-                "Refusing to write Ignition data inside the Termy X config directory. Set TERMY_XL_DATA_DIR to a separate folder."
+                "Refusing to write Ignition data beside the Termy X files. Ignition uses the ignition folder inside the Termy config directory."
                     .into(),
             );
         }
@@ -425,6 +421,13 @@ mod tests {
         let store = DeskStore::open_isolated(&xl).unwrap();
         assert!(!super::within_termy_x_config(store.root()));
         assert_ne!(store.root(), termy.join(super::DIR_NAME));
+        let unified = termy.join(super::UNIFIED_CHILD);
+        assert!(!super::within_termy_x_config(&unified));
+        let unified_store = DeskStore::open_isolated(&unified).unwrap();
+        assert_eq!(
+            unified_store.root(),
+            unified.join(super::DIR_NAME).as_path()
+        );
     }
 
     #[test]

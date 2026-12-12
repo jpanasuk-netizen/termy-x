@@ -302,8 +302,10 @@ fn termy_hwnd_by_scan() -> windows::Win32::Foundation::HWND {
         bottom: i32,
     }
     unsafe extern "system" {
-        fn EnumWindows(proc: Option<unsafe extern "system" fn(isize, isize) -> i32>, param: isize)
-            -> i32;
+        fn EnumWindows(
+            proc: Option<unsafe extern "system" fn(isize, isize) -> i32>,
+            param: isize,
+        ) -> i32;
         fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
@@ -384,11 +386,7 @@ fn launch_termy_fallback() -> bool {
         candidates.push(local.join("termyx-app").join("termy.exe"));
     }
     for path in candidates {
-        if path.is_file()
-            && std::process::Command::new(&path)
-                .spawn()
-                .is_ok()
-        {
+        if path.is_file() && std::process::Command::new(&path).spawn().is_ok() {
             return true;
         }
     }
@@ -445,25 +443,6 @@ fn register_location_hook() -> bool {
     }
 }
 
-pub(crate) fn log_attach(
-    root: &std::path::Path,
-    monitor: termy_x::trends_desk::WindowRect,
-    expanded: bool,
-    docked_setting: bool,
-) {
-    use std::sync::Mutex;
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let host = seen_host();
-    let (_snap, line) =
-        termy_x::trends_desk::attach_plan(host.as_ref(), monitor, expanded, docked_setting);
-    let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
-    if *last == line {
-        return;
-    }
-    *last = line.clone();
-    termy_x::trends_desk::append_desk_log(root, &line);
-}
-
 pub(crate) fn fit_window(window: &mut Window) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -493,28 +472,10 @@ pub(crate) fn place_frame(window: &mut Window, frame: &DeskFrame) -> bool {
 }
 
 impl TrendsDesk {
-    pub(crate) fn follow_host(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
-        if self
-            .last_follow
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(200))
-        {
-            return;
-        }
-        self.last_follow = Some(std::time::Instant::now());
-        ensure_location_hook(&self.data_root);
-        log_attach(
-            &self.data_root,
-            monitor_rect(window, cx),
-            self.frame.expanded,
-            self.settings.docked,
-        );
-        let host = termy_host();
-        if host.as_ref().map(|item| (item.rect, item.minimized)) == self.last_host_key {
-            return;
-        }
-        self.last_host_key = host.as_ref().map(|item| (item.rect, item.minimized));
-        self.last_host = host.as_ref().map(|item| item.rect);
-        self.apply_snap(window, cx, false);
+    pub(crate) fn follow_host(&mut self, _window: &mut Window, _cx: &mut gpui_kit::Context<Self>) {
+        // Ignition docks inside the Termy window. A standalone desk keeps
+        // the bounds it opened with and does not chase or resize Termy.
+        let _ = self.last_follow;
     }
 
     pub(crate) fn retarget(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {

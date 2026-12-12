@@ -1,6 +1,6 @@
 # Launch and build
 
-Termy XL is the standalone Trends Desk (`trends_desk` / `trends_desk.exe`). This does not rename Termy, does not edit the Termy shortcut, and does not restart anything listening on port 3489.
+Termy, Termy X, and Ignition are one program: `termy` / `termy.exe`. It launches as the terminal. The **X** button on the right rail opens the Termy X panel. The **Ign** button docks Ignition in the same window. `scripts/windows/install-unified.ps1` is the Windows install. `install-termy-xl.ps1` forwards to it. This does not restart anything listening on port 3489.
 
 ## Prerequisites
 
@@ -30,30 +30,18 @@ cargo build --release -p termy --bin trends_desk
 cargo build --release -p termy_x_cli --bin termy-xcli
 ```
 
-On Windows, build those commands in a Visual Studio x64 prompt. The desk binary is `trends_desk.exe`. The headless helper, if you copy it, is `termy-xcli.exe`. Do not build or run `x.exe`.
-
-`cargo build -p termy` also builds `termy.exe`. Leave that binary and the existing Termy install where they are. Termy XL does not go in `Program Files\Termy` and is not part of `Termy-*-Setup.exe`.
-
-Install into a separate folder and create `Termy XL.lnk` only:
+On Windows, build in a Visual Studio x64 prompt. The desktop binary is `termy.exe`. The headless helper is `termy-xcli.exe`. Do not build or run `x.exe`.
 
 ```powershell
-cargo build --release -p termy --bin trends_desk
-cargo build --release -p termy_x_cli --bin termy-xcli
-powershell -File scripts\windows\install-termy-xl.ps1 -SourceDir target\release
+cargo build --release -p termy -p termy_cli -p termy_x_cli --target x86_64-pc-windows-msvc
+powershell -File scripts\windows\install-unified.ps1 -SourceDir target\x86_64-pc-windows-msvc\release
 ```
 
-For a target-triple build, `-SourceDir` is `target\x86_64-pc-windows-msvc\release`.
+The script copies `termy.exe`, `termy-cli.exe`, and `termy-xcli.exe` into `%LOCALAPPDATA%\Programs\Termy\` and points the Termy shortcut at `termy.exe`. It removes the old Termy XL, TermyXUnified, and ignition program files and shortcuts. It does not delete settings.
 
-The script copies `trends_desk.exe` and, when present, `termy-xcli.exe` into `%LOCALAPPDATA%\Termy XL\`. It writes only:
+AppUserModelID stays `lassejlv.Termy`.
 
-- `%USERPROFILE%\Desktop\Termy XL.lnk`
-- `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Termy XL.lnk`
-
-Both shortcuts launch `trends_desk.exe`. If `Termy XL.lnk` already exists, that shortcut is updated in place. Shortcuts whose target is `termy-7154b8a5.exe`, `Termy.lnk`, and `Termy X.lnk` are not created, renamed, or deleted. The script refuses to use the Termy install directory as the Termy XL folder. Do not point this script at the existing Termy checkout.
-
-The standalone process sets AppUserModelID `lassejlv.TermyXL`. Termy keeps `lassejlv.Termy`.
-
-Termy XL settings, column history, and drafts are stored in `%APPDATA%\Termy XL` (`trends-desk\` and `drafts.json`). That is not `%APPDATA%\termy`. `TERMY_XL_DATA_DIR` overrides the data folder. The program refuses to write inside the Termy X config directory. Copying a draft into Termy X happens only from **Copy draft to Termy X** or `termy-xcli trends-desk handoff <id>`.
+Settings live under `%APPDATA%\termy`. Ignition's files are in `%APPDATA%\termy\ignition`. The first launch copies an existing `%APPDATA%\Ignition` or `%APPDATA%\Termy XL` folder into that directory and does not overwrite files already there. `IGNITION_DATA_DIR` or `TERMY_XL_DATA_DIR` still overrides the folder. Sign in to X in the app. The build does not contain an account.
 
 ## Windows build from a source archive
 
@@ -75,15 +63,15 @@ If Visual Studio is installed as Build Tools, call `vcvars64.bat` from `C:\Progr
 ## Open
 
 ```sh
-cargo run -p termy --bin trends_desk
-cargo run -p termy --bin trends_desk -- --fixture
+cargo run -p termy
+cargo run -p termy -- --trends-desk
 termy-xcli trends-desk status
 termy-xcli trends-desk run --topic all --focus AI
 ```
 
-On Windows, Termy XL looks for a visible window titled Termy (not Termy XL) and sits its left edge on that window's right edge, matching its top and height. The 72px dock stays on that edge and the workspace opens to the right. If Termy X is not found, XL uses the right half of the monitor. Elsewhere the same placement is saved, and the live move uses the platform resize. Clicking XL or pressing Ctrl+Shift+X opens at 2560 wide, or the last saved width, clamped only when the space beside Termy X is smaller. Esc collapses it when nothing is selected. One subject fills the page. Each take is its own gold card, and Reply, Edit, and Draft take open a reply box that posts only from Send. From an installed Termy build, `termy --trends-desk` opens that window in the Termy process and does not replace the Termy shortcut. `--fixture` is labeled sample data.
+The window opens at the saved size, or, on a first launch with the stock 1280×820 setting, nearly the width of the monitor up to 3440px. It does not maximize itself and it does not resize itself to chase another window. The right-hand rail is always there: **X** toggles the Termy X panel, **Ign** docks Ignition beside it. On a narrower window the Ignition pane shrinks (down to 420px) and the terminal keeps the rest. Clicking a post still opens a fixed-height reply box. `termy --trends-desk` opens Ignition in its own window for an old shortcut. `--fixture` is labeled sample data.
 
-Inside Termy, use **Termy XL** in the command palette or View menu, or **Open Termy XL** on the Trends tab.
+Inside Termy, use the **Ign** rail button, **Ignition** in the command palette or View menu, or **Open Ignition** on the X panel's Trends tab.
 
 A run is successful only when the column says **Fresh**, the report file exists, and the cards contain `https://x.com/.../status/...` links from that call. HTTP 200 from the old browser desk is not this check. Fixture cards are not a successful live run.
 
@@ -91,4 +79,4 @@ A run is successful only when the column says **Fresh**, the report file exists,
 
 Commands actually run for this change are recorded in the pull request. A Windows desktop, Chrome, and a logged-in OpenCLI session were not available here, so the shortcut script and a live column were not executed in this session.
 
-GitHub release assets are the existing Termy setup packages. This branch does not publish a Termy XL installer. The Windows worker builds `trends_desk.exe` from this commit and runs `scripts\windows\install-termy-xl.ps1`.
+GitHub release assets are the Termy setup packages. They install `termy.exe`. There is no separate Termy XL or Ignition installer.

@@ -44,6 +44,7 @@ impl AgentProc {
                 launch.program
             )
         })?;
+        termy_x::io::adopt_helper(&child);
         let output = Arc::new(Mutex::new(String::new()));
         if let Some(mut pipe) = child.stdout.take() {
             let slot = Arc::clone(&output);

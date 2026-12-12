@@ -7169,14 +7169,8 @@ impl XPanel {
                     "x-open-trends-desk",
                     "Open Ignition",
                     cx.listener(|_, _, _, cx| {
-                        if let Err(error) = crate::trends_desk::open_in(
-                            cx,
-                            crate::trends_desk::DeskOptions::default(),
-                        ) {
-                            log::error!("Ignition did not open: {error}");
-                        }
+                        cx.emit(crate::x_panel::XAskEvent::OpenIgnition);
                         cx.stop_propagation();
-                        cx.notify();
                     })
                 ))
                 .into_any_element(),

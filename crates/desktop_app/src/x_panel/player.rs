@@ -965,13 +965,22 @@ pub fn find_vlc() -> Option<PathBuf> {
 #[cfg(any(windows, target_os = "linux"))]
 fn spawn_vlc(bin: &Path, url: &str) -> Result<Child, String> {
     let args = vlc_playback_args(url).map_err(str::to_string)?;
-    Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let child = command
         .spawn()
-        .map_err(|_| "VLC was found but did not start. Nothing else was opened.".to_string())
+        .map_err(|_| "VLC was found but did not start. Nothing else was opened.".to_string())?;
+    termy_x::io::adopt_helper(&child);
+    Ok(child)
 }
 
 pub fn find_player() -> Option<PathBuf> {
@@ -3153,6 +3162,11 @@ mod win {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
             let child = cmd.spawn().map_err(|e| {
                 hosts().lock().unwrap().remove(&(host as isize));
                 unsafe {
@@ -3161,6 +3175,7 @@ mod win {
                 }
                 format!("could not start mpv ({}): {e}", bin.display())
             })?;
+            termy_x::io::adopt_helper(&child);
             set_player_pid(child.id());
             trace_hwnd(host as isize, "spawn", (x, y, w, h));
             let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

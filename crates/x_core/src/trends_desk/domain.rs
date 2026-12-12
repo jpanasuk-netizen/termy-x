@@ -901,7 +901,7 @@ fn default_frame_height() -> u32 {
 impl Default for DeskSettings {
     fn default() -> Self {
         Self {
-            reply_as: "@Jasper_Black".into(),
+            reply_as: String::new(),
             focus: default_focus(),
             auto: false,
             every_minutes: default_every(),

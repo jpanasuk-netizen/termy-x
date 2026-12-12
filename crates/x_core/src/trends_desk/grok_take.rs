@@ -110,7 +110,10 @@ fn run_file(
     apply_hidden_command(&mut command);
     let _ = command.stdin(std::process::Stdio::null());
     let mut child = match command.spawn() {
-        Ok(child) => child,
+        Ok(child) => {
+            crate::io::adopt_helper(&child);
+            child
+        }
         Err(error) => {
             log_grok(prompt_len, "spawn", 0);
             return Err(error.to_string());
@@ -469,6 +472,7 @@ fn run_grok_models() -> String {
     let Ok(mut child) = command.spawn() else {
         return String::new();
     };
+    crate::io::adopt_helper(&child);
     let started = Instant::now();
     let limit = std::time::Duration::from_secs(20);
     loop {
