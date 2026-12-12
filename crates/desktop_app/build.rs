@@ -182,23 +182,46 @@ fn main() {
     #[cfg(windows)]
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-            const ICON_PATH: &str = "../../assets/termy.ico";
-            println!("cargo::rerun-if-changed={ICON_PATH}");
+            // The Ignition bin carries its own XL badge so its taskbar and
+            // title-bar icon stay distinct from Termy's.
+            let icon_path = if std::env::var("CARGO_BIN_NAME")
+                .map(|name| name == "ignition")
+                .unwrap_or(false)
+            {
+                "../../assets/ignition.ico"
+            } else {
+                "../../assets/termy.ico"
+            };
+            let icon_path = icon_path.to_string();
+            println!("cargo::rerun-if-changed={icon_path}");
 
             let mut res = winresource::WindowsResource::new();
-            if std::path::Path::new(ICON_PATH).exists() {
-                res.set_icon(ICON_PATH);
+            if std::path::Path::new(&icon_path).exists() {
+                res.set_icon(&icon_path);
             }
             // VERSIONINFO for Explorer's Details tab, Task Manager and SmartScreen.
             // The numeric FILEVERSION/PRODUCTVERSION come from CARGO_PKG_VERSION.
             // No manifest here: gpui already embeds one, and a second conflicts.
             let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION is set");
-            res.set("FileDescription", "Termy")
-                .set("ProductName", "Termy")
+            let ignition = std::env::var("CARGO_BIN_NAME")
+                .map(|name| name == "ignition")
+                .unwrap_or(false);
+            let (description, product, original, internal) = if ignition {
+                (
+                    "Ignition",
+                    "Ignition",
+                    "ignition.exe",
+                    "ignition",
+                )
+            } else {
+                ("Termy", "Termy", "termy.exe", "termy")
+            };
+            res.set("FileDescription", description)
+                .set("ProductName", product)
                 .set("CompanyName", "Termy")
                 .set("LegalCopyright", "Copyright (c) Lasse Vestergaard")
-                .set("OriginalFilename", "termy.exe")
-                .set("InternalName", "termy")
+                .set("OriginalFilename", original)
+                .set("InternalName", internal)
                 .set("FileVersion", &version)
                 .set("ProductVersion", &version);
             if let Err(err) = res.compile() {

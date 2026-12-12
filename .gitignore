@@ -43,3 +43,6 @@ screenshots/*.png
 Thumbs.db
 notes/_*
 notes/_*/
+
+# Superpowers scratch (ledgers, briefs, review packages)
+.superpowers/

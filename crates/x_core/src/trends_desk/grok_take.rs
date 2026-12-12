@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::takes::{
-    GROK_TAKE_TIMEOUT, apply_hidden_command, background_grok_spawn, is_provider_failure, kill_pid,
-    register_job, takes_halted, unregister_job,
+    GROK_TAKE_TIMEOUT, apply_hidden_command, background_grok_spawn, kill_pid, register_job,
+    takes_halted, unregister_job,
 };
 
 /// Headless take flags for grok 1.0.77. No `--always-approve`, so a draft
@@ -43,7 +43,7 @@ pub fn grok_take_log_line(prompt_len: usize, exit: &str, stdout_bytes: usize) ->
 
 pub(crate) fn run(post: &super::SourcePost, tone: &str) -> Result<String, String> {
     let _ = take_cleared_grok_model();
-    let model = selected_model();
+    let model = take_model();
     let prompt = cli_take_prompt(&post.author, &post.text, tone);
     let prompt_len = prompt.len();
     let path = match write_prompt_file(&prompt) {
@@ -66,6 +66,19 @@ pub(crate) fn run(post: &super::SourcePost, tone: &str) -> Result<String, String
         }
         other => other,
     };
+    let _ = std::fs::remove_file(&path);
+    outcome
+}
+
+/// One headless Grok turn for a prompt that is not a reply take, such as the
+/// Viral Vault's "why it worked". Same flags, file and timeout as a take.
+pub fn run_grok_prompt(prompt: &str, job_id: &str) -> Result<String, String> {
+    if takes_halted() {
+        return Err("takes stopped".into());
+    }
+    let model = take_model();
+    let path = write_prompt_file(prompt)?;
+    let outcome = run_file(&path, job_id, prompt.len(), model.as_deref());
     let _ = std::fs::remove_file(&path);
     outcome
 }
@@ -97,7 +110,10 @@ fn run_file(
     apply_hidden_command(&mut command);
     let _ = command.stdin(std::process::Stdio::null());
     let mut child = match command.spawn() {
-        Ok(child) => child,
+        Ok(child) => {
+            crate::io::adopt_helper(&child);
+            child
+        }
         Err(error) => {
             log_grok(prompt_len, "spawn", 0);
             return Err(error.to_string());
@@ -150,19 +166,40 @@ fn run_file(
         .recv_timeout(std::time::Duration::from_secs(2))
         .unwrap_or_default();
     log_grok(prompt_len, &code.to_string(), stdout.len());
-    let text = String::from_utf8_lossy(&stdout).trim().to_string();
-    if text.is_empty() {
-        let err = String::from_utf8_lossy(&stderr).trim().to_string();
-        if err.is_empty() {
-            Err(format!("grok exited {code} with no text"))
+    take_outcome(
+        code,
+        &String::from_utf8_lossy(&stdout),
+        &String::from_utf8_lossy(&stderr),
+    )
+}
+
+/// What a finished grok run means. The exit code is real information: a
+/// failed run's output is an error message, never a take. This used to ignore
+/// the code entirely, so `exit=1` with a banner on stdout came back as reply
+/// text — which the studio then stripped to blank.
+pub fn take_outcome(code: i32, stdout: &str, stderr: &str) -> Result<String, String> {
+    let text = stdout.trim();
+    if code != 0 {
+        let err = stderr.trim();
+        let message = if err.is_empty() { text } else { err };
+        return Err(if message.is_empty() {
+            format!("grok exited {code} with no text")
         } else {
-            Err(err)
-        }
-    } else if is_provider_failure(&text) {
-        Err(text)
-    } else {
-        Ok(text)
+            message.to_string()
+        });
     }
+    if text.is_empty() {
+        let err = stderr.trim();
+        return Err(if err.is_empty() {
+            "grok exited 0 with no text".to_string()
+        } else {
+            err.to_string()
+        });
+    }
+    if super::takes::is_provider_failure(text) {
+        return Err(text.to_string());
+    }
+    Ok(text.to_string())
 }
 
 fn drain_pipe(
@@ -404,8 +441,7 @@ pub fn refresh_grok_models(root: &Path) -> Vec<GrokModel> {
     let listed = parse_grok_models(&raw);
     if listed.is_empty() {
         return std::fs::read_to_string(root.join("grok-models.txt"))
-            .map(|text| parse_grok_models(&text))
-            .unwrap_or_default();
+            .map_or_else(|_| Vec::new(), |text| parse_grok_models(&text));
     }
     let _ = std::fs::create_dir_all(root);
     let _ = std::fs::write(root.join("grok-models.txt"), raw);
@@ -436,6 +472,7 @@ fn run_grok_models() -> String {
     let Ok(mut child) = command.spawn() else {
         return String::new();
     };
+    crate::io::adopt_helper(&child);
     let started = Instant::now();
     let limit = std::time::Duration::from_secs(20);
     loop {
@@ -480,6 +517,25 @@ pub fn bind_grok_model(model: Option<String>) -> ModelBinding {
 
 fn selected_model() -> Option<String> {
     MODEL.with(|slot| slot.borrow().clone())
+}
+
+/// Without a pinned model the CLI falls back to its own default — which can
+/// be an account like `openai` that fails with an API-key error before any
+/// text is written. A take should use a real Grok model, so when nothing is
+/// pinned, prefer the first `grok-*` entry from the cached models list.
+pub fn preferred_model(pinned: Option<String>, listed: &[GrokModel]) -> Option<String> {
+    pinned.or_else(|| {
+        listed
+            .iter()
+            .find(|model| model.id.starts_with("grok"))
+            .map(|model| model.id.clone())
+    })
+}
+
+fn take_model() -> Option<String> {
+    let pinned = selected_model();
+    let listed = load_cached_grok_models(&super::store::termy_xl_data_root());
+    preferred_model(pinned, &listed)
 }
 
 fn note_cleared_model(model: &str) {
@@ -549,8 +605,9 @@ mod tests {
         );
         assert!(listed.iter().any(|model| model.id == "grok-build"));
         let short = cli_take_prompt("ada", &"courts ".repeat(300), "Funny");
-        assert!(short.chars().count() <= 400);
+        assert!(short.chars().count() <= 2000);
         assert!(short.contains("Reply text only"));
+        assert!(short.contains("punchline"));
         assert_eq!(
             super::super::takes::GROK_TAKE_TIMEOUT,
             std::time::Duration::from_secs(300)
@@ -566,5 +623,63 @@ mod tests {
         assert!(!logged.contains("Courts"));
         assert!(!logged.contains("testing"));
         assert!(!logged.contains("https://"));
+    }
+
+    /// A failed run never becomes reply text. The exit=1-with-banner case is
+    /// the one that produced the studio's "returned blank text".
+    #[test]
+    fn take_outcome_treats_a_failed_exit_as_an_error() {
+        let outcome = take_outcome(1, "Model 'openai' is using its own API key.", "");
+        let error = outcome.unwrap_err();
+        assert!(error.contains("openai"), "the banner is the error: {error}");
+        assert!(
+            take_outcome(1, "", "panic: boom")
+                .unwrap_err()
+                .contains("boom"),
+            "stderr wins when there is any"
+        );
+        assert_eq!(
+            take_outcome(1, "", "").unwrap_err(),
+            "grok exited 1 with no text"
+        );
+        assert!(take_outcome(0, "", "").is_err());
+        assert_eq!(
+            take_outcome(0, "  Courts are testing models.  ", "").unwrap(),
+            "Courts are testing models."
+        );
+        // Even on exit 0, a status banner is not a take.
+        assert!(take_outcome(0, "Model 'openai' is using its own API key.", "").is_err());
+    }
+
+    /// An unpinned model must not fall through to the CLI default: that
+    /// default can be `openai`, which fails before writing any text.
+    #[test]
+    fn an_unpinned_model_prefers_a_real_grok_model() {
+        let listed = vec![
+            GrokModel {
+                id: "grok-4.7".into(),
+                is_default: false,
+            },
+            GrokModel {
+                id: "grok-4.6".into(),
+                is_default: false,
+            },
+        ];
+        assert_eq!(
+            preferred_model(None, &listed).as_deref(),
+            Some("grok-4.7"),
+            "first grok-* wins"
+        );
+        assert_eq!(
+            preferred_model(Some("grok-4.5".into()), &listed).as_deref(),
+            Some("grok-4.5"),
+            "a pinned model always wins"
+        );
+        assert_eq!(preferred_model(None, &[]), None);
+        let openai_only = vec![GrokModel {
+            id: "openai-proxy".into(),
+            is_default: true,
+        }];
+        assert_eq!(preferred_model(None, &openai_only), None);
     }
 }

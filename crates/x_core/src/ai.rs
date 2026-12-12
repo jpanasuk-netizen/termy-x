@@ -509,6 +509,7 @@ mod tests {
         assert_eq!(choice.model, "llama3.2:latest");
     }
 
+    #[test]
     fn prompt_file_has_the_four_tones() {
         for tone in ["punchy", "informative", "thread", "reply"] {
             assert!(PROMPTS.contains(&format!("[{tone}]")), "{tone}");

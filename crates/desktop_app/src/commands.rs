@@ -1,4 +1,4 @@
-use gpui_kit::{FocusHandle, KeyBinding, MenuItem, OsAction, Window, actions};
+﻿use gpui_kit::{FocusHandle, KeyBinding, MenuItem, OsAction, Window, actions};
 use termy_core::command_core::{CommandAvailability, CommandCapabilities, CommandId};
 
 const GLOBAL_CONTEXT: Option<&str> = None;
@@ -1242,14 +1242,14 @@ define_commands!(
         OpenTrendsDesk,
         TERMINAL_CONTEXT,
         Some(palette(
-            "Termy XL",
-            "x trends desk termy xl law finance ai columns reports opencli",
+            "Ignition",
+            "x trends desk Ignition law finance ai columns reports opencli",
             CommandPaletteVisibility::Always
         )),
         Some(menu(
             MenuRoot::View,
             0,
-            "Termy XL",
+            "Ignition",
             MenuVisibility::Always,
             MenuActionRole::Normal
         ))

@@ -16,10 +16,10 @@ const COMMITTED_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiO
 
 /// Anon key compiled in from `TERMY_X_SUPABASE_DEFAULT_ANON_KEY`, or the committed public anon key.
 pub fn builtin_anon_key() -> Option<&'static str> {
-    if let Some(key) = option_env!("TERMY_X_SUPABASE_DEFAULT_ANON_KEY") {
-        if let Some(key) = usable(key) {
-            return Some(key);
-        }
+    if let Some(key) = option_env!("TERMY_X_SUPABASE_DEFAULT_ANON_KEY")
+        && let Some(key) = usable(key)
+    {
+        return Some(key);
     }
     usable(COMMITTED_ANON_KEY)
 }

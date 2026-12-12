@@ -270,6 +270,43 @@ fn guard_tmux_startup(config: &mut config::AppConfig) -> Option<String> {
     Some(blocker.tmux_fallback_message())
 }
 
+/// First launch on a stock 1280×820 config uses a wide window, capped to the
+/// monitor so a 3440px ultrawide gets nearly the full width and a laptop
+/// gets the screen minus a margin. A custom `window_width` is left alone.
+/// This does not maximize the window.
+fn preferred_first_window_size(
+    configured_w: f32,
+    configured_h: f32,
+    display_w: f32,
+    display_h: f32,
+) -> (f32, f32) {
+    const STOCK_W: f32 = 1280.0;
+    const STOCK_H: f32 = 820.0;
+    const PREFERRED_W: f32 = 3440.0;
+    const PREFERRED_H: f32 = 1400.0;
+    const MARGIN: f32 = 48.0;
+    if (configured_w - STOCK_W).abs() > 1.0 || (configured_h - STOCK_H).abs() > 1.0 {
+        return (configured_w, configured_h);
+    }
+    let max_w = (display_w - MARGIN).max(MIN_WINDOW_WIDTH);
+    let max_h = (display_h - MARGIN).max(MIN_WINDOW_HEIGHT);
+    (PREFERRED_W.min(max_w), PREFERRED_H.min(max_h))
+}
+
+fn widen_stock_window(cx: &App, configured: gpui_kit::Size<Pixels>) -> gpui_kit::Size<Pixels> {
+    let Some(display) = cx.primary_display() else {
+        return configured;
+    };
+    let bounds = display.bounds();
+    let (width, height) = preferred_first_window_size(
+        f32::from(configured.width),
+        f32::from(configured.height),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    );
+    size(px(width), px(height))
+}
+
 fn normalized_startup_window_size(startup_config: &config::AppConfig) -> gpui_kit::Size<Pixels> {
     let window_width = startup_config.window_width;
     let window_height = startup_config.window_height;
@@ -380,7 +417,8 @@ pub(crate) fn open_terminal_window_with_placement(
         _ => None,
     };
     let window_background = initial_window_background_appearance(&startup_config);
-    let startup_window_size = normalized_startup_window_size(&startup_config);
+    let startup_window_size =
+        widen_stock_window(cx, normalized_startup_window_size(&startup_config));
     let benchmark_mode = std::env::var_os("TERMY_BENCHMARK_COMMAND").is_some();
     // Benchmarks compare fixed-size windows, so they neither restore nor
     // save geometry. Only the first window gets the saved position back.
@@ -473,7 +511,7 @@ pub(crate) fn open_terminal_window_with_placement(
         move |window, cx| {
             #[cfg(target_os = "linux")]
             {
-                window.set_window_title("Termy XL");
+                window.set_window_title("Termy");
             }
             // Before the view exists, so its DWM theming finds the handle.
             #[cfg(target_os = "windows")]
@@ -944,7 +982,7 @@ mod tests {
         DeepLinkArgument, DeepLinkRoute, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, StartupArguments,
         absorb_pending_open_urls, focus_or_open_main_window, fold_startup_new_tab_into_working_dir,
         handle_open_urls_with_main_window, normalized_startup_window_size, parse_startup_arguments,
-        reopen_if_no_windows,
+        preferred_first_window_size, reopen_if_no_windows,
     };
     #[cfg(target_os = "windows")]
     use super::{
@@ -1330,6 +1368,22 @@ mod tests {
 
         assert_eq!(cx.windows().len(), 1);
         assert_eq!(*handled.borrow(), vec![(DeepLinkRoute::NewTab, None)]);
+    }
+
+    #[test]
+    fn a_stock_window_opens_wide_and_a_custom_size_is_kept() {
+        assert_eq!(
+            preferred_first_window_size(1280.0, 820.0, 3440.0, 1440.0),
+            (3392.0, 1392.0)
+        );
+        assert_eq!(
+            preferred_first_window_size(1280.0, 820.0, 1920.0, 1080.0),
+            (1872.0, 1032.0)
+        );
+        assert_eq!(
+            preferred_first_window_size(1600.0, 900.0, 3440.0, 1440.0),
+            (1600.0, 900.0)
+        );
     }
 
     #[test]

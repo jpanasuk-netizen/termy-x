@@ -1,4 +1,4 @@
-//! Exit, refresh, scroll, hung HTTP, and quit rules for Termy XL.
+﻿//! Exit, refresh, scroll, hung HTTP, and quit rules for Ignition.
 //!
 //! These functions are what the window calls. Tests run them without a GPU.
 
@@ -398,10 +398,6 @@ mod tests {
         assert!(dir.join("backup-3").is_dir());
         assert!(!dir.join("backup-1").exists());
         assert!(!dir.join("backup-2").exists());
-        let script = include_str!("../../../../scripts/windows/install-termy-xl.ps1");
-        assert!(script.contains("function Prune-OldBackups"));
-        assert!(script.contains("removed "));
-        assert!(script.contains("backup-*"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

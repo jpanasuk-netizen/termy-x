@@ -1,4 +1,4 @@
-//! Header, navigation, and settings for the Termy XL window.
+//! Header, navigation, and settings for the Ignition window.
 
 use gpui_kit::{
     App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -8,9 +8,14 @@ use gpui_kit::{
 
 use super::design::*;
 use super::{Field, Surface, TrendsDesk};
-use termy_x::trends_desk::{
-    GPU_NOTE, IMAGE_QUOTE_NOTE, Nav, TakeProvider, VISIBLE_NAME, turn_page,
-};
+use termy_x::trends_desk::{GPU_NOTE, IMAGE_QUOTE_NOTE, Nav, VISIBLE_NAME, turn_page};
+
+#[path = "chrome_button.rs"]
+mod chrome_button;
+#[path = "chrome_settings.rs"]
+mod chrome_settings;
+pub(crate) use chrome_button::button;
+use chrome_button::nav_button;
 
 impl TrendsDesk {
     pub(crate) fn post_saved(&mut self, id: String, cx: &mut Context<Self>) {
@@ -21,7 +26,8 @@ impl TrendsDesk {
             cx.notify();
             return;
         };
-        let url = row.reply_to.unwrap_or_default();
+        let raw_url = row.reply_to.unwrap_or_default();
+        let url = termy_x::trends_desk::normalize_status_target(&raw_url);
         let text = termy_x::trends_desk::text_to_post(
             if self.list_pick.as_deref() == Some(&format!("draft:{}", row.id))
                 && !self.draft_text.trim().is_empty()
@@ -31,23 +37,26 @@ impl TrendsDesk {
                 &row.text
             },
         );
-        if !url.contains("/status/") {
-            self.draft_errors.insert(
-                id,
-                "That draft has no status URL. Nothing was posted.".into(),
-            );
-            self.action_note = "That draft has no status URL. Nothing was posted.".into();
-            cx.notify();
-            return;
-        }
         if self.draft_busy.contains(&id) {
             self.action_note = "Posting…".into();
             cx.notify();
             return;
         }
+        let is_quote = url.contains("/status/")
+            && row
+                .tone
+                .as_deref()
+                .is_some_and(|tone| tone.starts_with("Studio · Quote take"));
+        let is_reply = url.contains("/status/") && !is_quote;
         self.draft_busy.insert(id.clone());
         self.draft_errors.remove(&id);
-        self.action_note = "Posting…".into();
+        self.action_note = if is_quote {
+            "Posting quote tweet…".into()
+        } else if is_reply {
+            "Posting reply…".into()
+        } else {
+            "Publishing post…".into()
+        };
         let bin = self.config.opencli_bin.clone();
         let posted_url = url.clone();
         let posted_text = text.clone();
@@ -55,26 +64,66 @@ impl TrendsDesk {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    termy_x::trends_desk::post_reply_opencli(
-                        &bin,
-                        &termy_x::io::SystemRunner,
-                        &posted_url,
-                        &posted_text,
-                    )
+                    if is_quote {
+                        termy_x::trends_desk::post_quote_opencli(
+                            &bin,
+                            &termy_x::io::SystemRunner,
+                            &posted_url,
+                            &posted_text,
+                            &[],
+                        )
+                    } else if is_reply {
+                        termy_x::trends_desk::post_reply_opencli(
+                            &bin,
+                            &termy_x::io::SystemRunner,
+                            &posted_url,
+                            &posted_text,
+                        )
+                    } else {
+                        let parts = termy_x::trends_desk::split_thread_parts(&posted_text);
+                        termy_x::trends_desk::post_tweet_opencli(
+                            &bin,
+                            &termy_x::io::SystemRunner,
+                            &parts,
+                            &[],
+                        )
+                    }
                 })
                 .await;
             let _ = this.update(cx, |desk, cx| {
                 desk.draft_busy.remove(&id);
                 match result {
                     Ok(receipt) => {
-                        let parent = termy_x::trends_desk::status_id(&url).unwrap_or_default();
+                        let parent = if is_reply || is_quote {
+                            termy_x::trends_desk::status_id(&url).unwrap_or_default()
+                        } else {
+                            id.clone()
+                        };
                         let mut mark = termy_x::trends_desk::reply_receipt(&parent, &url, &receipt);
                         mark.at_unix = TrendsDesk::now_unix();
                         mark.status = "confirmed".into();
                         mark.text = text.clone();
                         desk.pack.receipts.push(mark);
                         desk.save_pack_file();
-                        if !parent.is_empty() {
+                        let link = termy_x::trends_desk::reply_link(&receipt)
+                            .unwrap_or_else(|| url.clone());
+                        let own_id = termy_x::trends_desk::status_id_from_url(&link)
+                            .unwrap_or_else(|| parent.clone());
+                        desk.record_send(
+                            &own_id,
+                            &text,
+                            &link,
+                            if is_quote {
+                                "quote"
+                            } else if is_reply {
+                                "reply"
+                            } else {
+                                "post"
+                            },
+                            TrendsDesk::now_unix(),
+                        );
+                        desk.spawn_metrics_fetch_back(parent.clone(), link, cx);
+                        if (is_reply || is_quote) && !parent.is_empty() {
                             desk.card_replies.insert(
                                 parent,
                                 termy_x::trends_desk::ReplyPhase::Confirmed {
@@ -84,8 +133,7 @@ impl TrendsDesk {
                             );
                         }
                         desk.action_note = termy_x::trends_desk::reply_link(&receipt)
-                            .map(|link| format!("Posted ✓ {link}"))
-                            .unwrap_or_else(|| "Posted ✓".into());
+                            .map_or_else(|| "Posted ✓".into(), |link| format!("Posted ✓ {link}"));
                     }
                     Err(error) => {
                         desk.draft_errors.insert(id, error.clone());
@@ -126,7 +174,14 @@ impl TrendsDesk {
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(TX_SECONDARY))
-                            .child("Trends Desk"),
+                            .child({
+                                let handle = self.settings.reply_as.trim().trim_start_matches('@');
+                                if handle.is_empty() || handle.eq_ignore_ascii_case("YourHandle") {
+                                    "Plan. Draft. Post.".to_string()
+                                } else {
+                                    format!("Posting as @{handle}")
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -144,7 +199,7 @@ impl TrendsDesk {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(AC_CYAN))
-                            .child(self.hermes_pill.clone()),
+                            .child(self.draft_provider_line()),
                     )
                     .children((!self.action_note.is_empty()).then(|| {
                         div()
@@ -161,14 +216,11 @@ impl TrendsDesk {
                             .text_size(px(11.0))
                             .text_color(rgb(AC_GOLD))
                             .child(notice)
-                            .tooltip({
-                                let full = full.clone();
-                                move |_, cx| {
-                                    cx.new(|_| HintView {
-                                        text: full.clone().into(),
-                                    })
-                                    .into()
-                                }
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| HintView {
+                                    text: full.clone().into(),
+                                })
+                                .into()
                             })
                     })),
             )
@@ -192,9 +244,10 @@ impl TrendsDesk {
                                 cx.notify();
                                 return;
                             }
+                            let id = this.settings.subject_id.clone();
+                            this.archive_replied_cards(&id);
                             this.pack.last_refresh = Some(TrendsDesk::now_unix());
                             this.save_pack_file();
-                            let id = this.settings.subject_id.clone();
                             this.action_note = "Refreshing this page…".into();
                             this.start_run(std::slice::from_ref(&id), cx);
                         }),
@@ -214,6 +267,9 @@ impl TrendsDesk {
                                 .iter()
                                 .map(|column| column.topic.id.clone())
                                 .collect();
+                            for id in &ids {
+                                this.archive_replied_cards(id);
+                            }
                             this.action_note = "Running every subject…".into();
                             this.start_run(&ids, cx);
                         }),
@@ -225,6 +281,19 @@ impl TrendsDesk {
                         cx.listener(|this, _, _, cx| {
                             this.action_note = "Opening Grok in a terminal…".into();
                             this.open_agent(termy_x::agents::Agent::Grok, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "desk-open-pro-deck",
+                        if self.settings.pro_deck_url.trim().is_empty() {
+                            "Save a deck in Settings"
+                        } else {
+                            "Open X Pro deck"
+                        },
+                        !self.settings.pro_deck_url.trim().is_empty(),
+                        cx.listener(|this, _, _, cx| {
+                            this.open_pro_deck();
                             cx.notify();
                         }),
                     ))
@@ -257,25 +326,32 @@ impl TrendsDesk {
             .px(px(16.0))
             .py(px(8.0))
             .child(nav_button(
+                "desk-nav-ignition",
+                "Today",
+                current == Surface::Ignition,
+                cx,
+                Nav::Ignition,
+            ))
+            .child(nav_button(
                 "desk-nav-columns",
-                "Columns",
+                "Reply Feed",
                 current == Surface::Columns,
                 cx,
                 Nav::Columns,
             ))
             .child(nav_button(
+                "desk-nav-studio",
+                "Write",
+                current == Surface::PostStudio,
+                cx,
+                Nav::PostStudio,
+            ))
+            .child(nav_button(
                 "desk-nav-history",
-                "History",
+                "Done",
                 current == Surface::History,
                 cx,
                 Nav::History,
-            ))
-            .child(nav_button(
-                "desk-nav-replies",
-                "Replies",
-                current == Surface::Replies,
-                cx,
-                Nav::Replies,
             ))
             .child(nav_button(
                 "desk-nav-draft",
@@ -283,6 +359,41 @@ impl TrendsDesk {
                 current == Surface::Draft,
                 cx,
                 Nav::Draft,
+            ))
+            .child(nav_button(
+                "desk-nav-map",
+                "Ideas",
+                current == Surface::ContentMap,
+                cx,
+                Nav::ContentMap,
+            ))
+            .child(nav_button(
+                "desk-nav-vault",
+                format!("Swipe file ({})", self.dk.vault.entries.len()),
+                current == Surface::Vault,
+                cx,
+                Nav::Vault,
+            ))
+            .child(nav_button(
+                "desk-nav-playbook",
+                "Playbook",
+                current == Surface::Playbook,
+                cx,
+                Nav::Playbook,
+            ))
+            .child(nav_button(
+                "desk-nav-equation",
+                "Equation",
+                current == Surface::Operator,
+                cx,
+                Nav::Operator,
+            ))
+            .child(nav_button(
+                "desk-nav-scanner",
+                "Scanner",
+                current == Surface::Scanner,
+                cx,
+                Nav::Scanner,
             ))
             .child(nav_button(
                 "desk-nav-settings",
@@ -305,7 +416,9 @@ impl TrendsDesk {
                             this.run_live_search(cx);
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .child(self.viral_nav_button(cx))
+                    .child(self.treg_nav_button(cx)),
             )
             .into_any_element()
     }
@@ -344,7 +457,64 @@ impl TrendsDesk {
                 .map(|report| report.markdown.clone())
                 .collect::<Vec<_>>(),
         );
-        let mut list = div().flex().flex_col().gap(px(8.0)).child(button(
+        let mut list = div().flex().flex_col().gap(px(10.0));
+        // Everything you actually sent from Write or the cards, newest first.
+        // A composer that empties on send needs a place that says "it landed".
+        let published = termy_x::trends_desk::mc_schema::published_since(&self.data_root, 0);
+        if !published.is_empty() {
+            let mut rows = div().flex().flex_col().gap(px(8.0));
+            for (card_id, url, text, _) in published.iter().take(30) {
+                let open_url = url.clone();
+                let copy_text = text.clone();
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(BG_CARD))
+                        .border_1()
+                        .border_color(rgb(BD_FOCUS))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .line_height(px(20.0))
+                                .whitespace_normal()
+                                .text_color(rgb(TX_PRIMARY))
+                                .child(text.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(button(
+                                    SharedString::from(format!("desk-done-open-{card_id}")),
+                                    "Open on X",
+                                    false,
+                                    cx.listener(move |_, _, _, _| {
+                                        let _ = webbrowser::open(&open_url);
+                                    }),
+                                ))
+                                .child(button(
+                                    SharedString::from(format!("desk-done-copy-{card_id}")),
+                                    "Copy text",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.copy_text(&copy_text, cx);
+                                        this.action_note =
+                                            termy_x::trends_desk::copied_mark().into();
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                );
+            }
+            list = list.child(section_title("PUBLISHED TO X")).child(rows);
+        }
+        list = list.child(button(
             "desk-history-copy-all",
             "Copy all",
             false,
@@ -355,87 +525,119 @@ impl TrendsDesk {
             }),
         ));
         if self.history.is_empty() {
-            list = list.child("No saved reports yet. A failed run does not write one.");
+            return list
+                .child(if published.is_empty() {
+                    "Nothing here yet. Everything you publish or reply to lands here once you send it.".to_string()
+                } else {
+                    "Replies you sent from the Reply Feed land here as cards.".to_string()
+                })
+                .into_any_element();
         }
-        for (index, report) in self.history.iter().enumerate() {
-            let picked = self.list_pick.as_deref() == Some(&format!("history:{index}"));
-            let markdown = report.markdown.clone();
-            let copy_text = markdown.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("desk-history-{index}")))
-                    .p(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(if picked { 0x2a1020 } else { 0x16161e }))
-                    .border_1()
-                    .border_color(rgb(if picked { 0xff4fa3 } else { 0x3a3a3c }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.list_pick = Some(format!("history:{index}"));
-                            this.action_note = "Selected a history entry. Ctrl+C copies it.".into();
-                            cx.notify();
-                        }),
-                    )
-                    .child(format!(
-                        "{} · {} · cached file {}",
-                        report.topic_id, report.query, report.file
-                    ))
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .text_size(px(13.0))
-                            .child(markdown),
-                    )
-                    .child(button(
-                        SharedString::from(format!("desk-history-copy-{index}")),
-                        "Copy",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.copy_text(&copy_text, cx);
-                            this.list_pick = Some(format!("history:{index}"));
-                            this.action_note = termy_x::trends_desk::copied_mark().into();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )),
-            );
+        // The same cards as the Reply Feed, sourced from the saved reports,
+        // de-duplicated (newest report first) and capped so the list stays
+        // light. Each card shows its saved take/reply response.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cards: Vec<gpui_kit::AnyElement> = Vec::new();
+        'reports: for report in &self.history {
+            for post in &report.posts {
+                if !seen.insert(post.id.clone()) {
+                    continue;
+                }
+                if cards.len() >= 40 {
+                    break 'reports;
+                }
+                cards.push(
+                    div()
+                        .w(px(340.0))
+                        .min_w(px(0.0))
+                        .child(self.tweet_card(post, &[], 340.0, cx))
+                        .into_any_element(),
+                );
+            }
         }
+        list = list.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .gap(px(12.0))
+                .children(cards),
+        );
         list.into_any_element()
     }
 
-    pub(crate) fn replies_view(&self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    pub(crate) fn replies_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut list = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(self.reply_note.clone());
+        if self.replies.is_empty() {
+            return list
+                .child(div().text_size(px(12.0)).text_color(rgb(TX_MUTED)).child(
+                    "Search for a post to see its thread, or open a card from the Reply Feed.",
+                ))
+                .into_any_element();
+        }
         for post in &self.replies {
-            let mut card = div()
-                .p(px(10.0))
+            let open_url = post.url.clone();
+            let thread = div()
+                .p(px(12.0))
                 .rounded(px(10.0))
                 .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BD_FOCUS))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .child(format!(
-                    "{} · {}",
-                    post.author,
-                    post.created_at.clone().unwrap_or_default()
-                ))
-                .child(post.text.clone())
-                .child(post.url.clone());
-            for reply in &post.replies {
-                card = card.child(format!(
-                    "reply {} · {} · {}",
-                    reply.author, reply.url, reply.text
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TX_PRIMARY))
+                        .child(if post.author.is_empty() {
+                            "unknown".to_string()
+                        } else {
+                            format!("@{}", post.author)
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .whitespace_normal()
+                        .text_color(rgb(TX_PRIMARY))
+                        .child(post.text.clone()),
+                )
+                .children((!post.replies.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(TX_MUTED))
+                                .child(format!("{} replies", post.replies.len())),
+                        )
+                        .children(post.replies.iter().map(|reply| {
+                            div()
+                                .text_size(px(12.0))
+                                .whitespace_normal()
+                                .text_color(rgb(TX_SECONDARY))
+                                .child(format!("@{} · {}", reply.author, reply.text))
+                        }))
+                }))
+                .child(button(
+                    "desk-replies-open",
+                    "Open on X",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_status_link(&open_url, cx);
+                    }),
                 ));
-            }
-            list = list.child(card);
+            list = list.child(thread);
         }
         list.into_any_element()
     }
@@ -540,7 +742,13 @@ impl TrendsDesk {
                             .whitespace_normal()
                             .child(format!("Original · {tweet}")),
                     )
-                    .child(div().text_size(px(14.0)).whitespace_normal().child(shown))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .whitespace_normal()
+                            .child(shown.clone()),
+                    )
+                    .child(self.draft_loop_row(&id, &shown, cx))
                     .child(
                         div()
                             .text_size(px(12.0))
@@ -571,6 +779,19 @@ impl TrendsDesk {
                                 }),
                             ))
                             .child(draft_post_control(&id, &url, self, cx))
+                            .children((!url.contains("/status/")).then(|| {
+                                let text = shown.clone();
+                                let tag = tweet.clone();
+                                button(
+                                    SharedString::from(format!("desk-draft-studio-{id}")),
+                                    "Edit in Studio",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_studio_with_text(&text, &tag, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                            }))
                             .child(button(
                                 SharedString::from(format!("desk-draft-delete-{delete_id}")),
                                 "Delete",
@@ -611,7 +832,7 @@ impl TrendsDesk {
                     .whitespace_normal()
                     .text_size(px(12.0))
                     .text_color(rgb(AC_CYAN))
-                    .child(url.clone()),
+                    .child(url),
             )
             .child(
                 div()
@@ -641,95 +862,6 @@ impl TrendsDesk {
                         }),
                     )),
             )
-            .into_any_element()
-    }
-
-    pub(crate) fn settings_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .mt(px(10.0))
-                    .mb(px(4.0))
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Model"),
-            )
-            .child(self.provider_dropdown(cx))
-            .child(self.field_chip("desk-focus", "Focus", &self.focus_text, Field::Focus, cx))
-            .child(self.field_chip(
-                "desk-daily-at",
-                "Daily at (America/Chicago)",
-                &self.settings.daily_at,
-                Field::DailyAt,
-                cx,
-            ))
-            .child(self.field_chip(
-                "desk-topic-name",
-                "New column",
-                &self.topic_name,
-                Field::TopicName,
-                cx,
-            ))
-            .child(self.field_chip(
-                "desk-topic-desc",
-                "Column description",
-                &self.topic_desc,
-                Field::TopicDesc,
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(button(
-                        "desk-save-settings",
-                        "Save focus",
-                        false,
-                        cx.listener(|this, _, _, cx| this.save_settings(cx)),
-                    ))
-                    .child(button(
-                        "desk-add-topic",
-                        "Add column",
-                        false,
-                        cx.listener(|this, _, _, cx| this.add_topic(cx)),
-                    ))
-                    .child(button(
-                        "desk-topic-earlier",
-                        "Earlier",
-                        false,
-                        cx.listener(|this, _, _, cx| this.shift_subject(-1, cx)),
-                    ))
-                    .child(button(
-                        "desk-topic-later",
-                        "Later",
-                        false,
-                        cx.listener(|this, _, _, cx| this.shift_subject(1, cx)),
-                    ))
-                    .child(button(
-                        "desk-topic-remove",
-                        "Remove column",
-                        false,
-                        cx.listener(|this, _, _, cx| this.remove_subject(cx)),
-                    ))
-                    .child(button(
-                        "desk-toggle-daily",
-                        if self.settings.daily {
-                            "Daily on"
-                        } else {
-                            "Daily off"
-                        },
-                        self.settings.daily,
-                        cx.listener(|this, _, _, cx| {
-                            this.settings.daily = !this.settings.daily;
-                            let _ = this.store.save_settings(&this.settings);
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(self.session.detail.clone())
             .into_any_element()
     }
 
@@ -795,7 +927,10 @@ impl TrendsDesk {
         cx.notify();
     }
 
-    fn field_chip(
+    /// A small labelled field. Clicking it starts editing: the chip becomes
+    /// an input-style box and a blinking caret shows where typing lands, so
+    /// "is this editable?" never has to be guessed.
+    pub(crate) fn field_chip(
         &self,
         id: &'static str,
         label: &str,
@@ -804,8 +939,16 @@ impl TrendsDesk {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let active = self.field == Some(field);
-        let shown = if value.is_empty() {
-            format!("{label}: click to edit")
+        let shown = if active {
+            // The caret rides at the end, where every chip keystroke lands.
+            let caret = if self.caret_blink_on { "▏" } else { "" };
+            if value.is_empty() {
+                format!("{label}: type here{caret}")
+            } else {
+                format!("{label}: {value}{caret}")
+            }
+        } else if value.is_empty() {
+            format!("{label} — click to edit")
         } else {
             format!("{label}: {value}")
         };
@@ -819,6 +962,17 @@ impl TrendsDesk {
                 cx.notify();
             }),
         )
+    }
+
+    /// The header line that names what drafts actually run on. The old pill
+    /// said "Hermes agent @url" no matter which provider was chosen, which
+    /// read as a error message parked in the title bar.
+    pub(crate) fn draft_provider_line(&self) -> String {
+        let label = termy_x::trends_desk::provider_label(&self.settings.take_provider);
+        match termy_x::trends_desk::provider_model(&self.settings.take_provider) {
+            Some(model) => format!("AI drafts via {label} · {model}"),
+            None => format!("AI drafts via {label}"),
+        }
     }
 
     pub(crate) fn footer(&self) -> gpui_kit::AnyElement {
@@ -844,69 +998,15 @@ fn hermes_key_label(key: &str, editing: bool) -> String {
     }
 }
 
-fn nav_button(
-    id: &'static str,
-    label: impl Into<SharedString> + 'static,
-    active: bool,
-    cx: &mut Context<TrendsDesk>,
-    nav: Nav,
-) -> gpui_kit::AnyElement {
-    button(
-        id,
-        label,
-        active,
-        cx.listener(move |this, _, _, cx| this.nav(nav, cx)),
-    )
-}
-
-pub(crate) fn button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    active: bool,
-    handler: impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> gpui_kit::AnyElement {
-    let label = label.into();
-    let tip = label.clone();
+/// A section heading on the settings page, so each control sits under a
+/// stated purpose instead of a flat wall of chips.
+pub(super) fn section_title(text: &str) -> gpui_kit::AnyElement {
     div()
-        .id(id.into())
-        .flex_shrink_0()
-        .min_h(px(36.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if active {
-            rgb(AC_PINK)
-        } else {
-            rgb(BD_DEFAULT)
-        })
-        .bg(if active {
-            rgb(BG_ACTIVE)
-        } else {
-            rgb(BG_BUTTON)
-        })
-        .text_size(px(13.0))
-        .text_color(if active {
-            rgb(AC_CYAN)
-        } else {
-            rgb(TX_PRIMARY)
-        })
-        .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(rgb(BG_CARD_HOVER))
-                .border_color(rgb(AC_PINK))
-                .text_color(rgb(AC_GOLD))
-        })
-        .active(|style| {
-            style
-                .bg(rgb(AC_PINK))
-                .border_color(rgb(AC_PINK))
-                .text_color(rgb(TX_INVERSE))
-        })
-        .tooltip(move |_, cx| cx.new(|_| HintView { text: tip.clone() }).into())
-        .child(label)
-        .on_mouse_down(MouseButton::Left, handler)
+        .mt(px(12.0))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TX_SECONDARY))
+        .child(text.to_string())
         .into_any_element()
 }
 
@@ -943,7 +1043,9 @@ fn draft_post_control(
     cx: &mut Context<TrendsDesk>,
 ) -> gpui_kit::AnyElement {
     if let Some(mark) = desk.pack.receipts.iter().rev().find(|mark| {
-        mark.status == "confirmed" && (mark.parent_url == url || mark.reply_url == url)
+        mark.status == "confirmed"
+            && (mark.card_id == id
+                || (!url.trim().is_empty() && (mark.parent_url == url || mark.reply_url == url)))
     }) {
         let when = termy_x::trends_desk::format_clock(
             mark.at_unix,

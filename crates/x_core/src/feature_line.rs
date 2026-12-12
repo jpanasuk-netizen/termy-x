@@ -18,7 +18,7 @@ pub struct Feature {
 }
 
 pub fn features() -> &'static [Feature] {
-    &FEATURES
+    FEATURES
 }
 
 const FEATURES: &[Feature] = &[

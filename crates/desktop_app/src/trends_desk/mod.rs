@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, Render, Styled, Window, div, px, rgb,
 };
 use termy_x::XConfig;
 use termy_x::io::SystemRunner;
@@ -15,9 +15,9 @@ use termy_x::trends_desk::{
     ChangeTag, ColumnView, DOCK_WIDTH, DeskFrame, DeskSettings, DeskStore, EditPopout, GPU_NOTE,
     InspectedPost, Nav, OpenCliDesk, OutcomeKind, Phase, ReplyPhase, RunOutcome, SessionState,
     SessionStatus, Surface, TakeProvider, Topic, VISIBLE_NAME, close_editor,
-    column_count_for_width, column_from_cache, column_from_outcome, column_loading_keep, daily_due,
-    drafts_file, edit_reply, editor_send, filter_posts, frame_from_parts, isolated_opencli_config,
-    open_editor, prepare_draft_file, surface_after_nav, termy_xl_data_root, within_termy_x_config,
+    column_count_for_width, column_from_cache, column_from_outcome, daily_due, drafts_file,
+    edit_reply, editor_send, filter_posts, frame_from_parts, isolated_opencli_config, open_editor,
+    prepare_draft_file, surface_after_nav, termy_xl_data_root, within_termy_x_config,
 };
 
 pub(crate) mod design;
@@ -28,6 +28,7 @@ pub struct DeskOptions {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Field {
     Focus,
+    ReplyAs,
     Filter,
     TopicName,
     TopicDesc,
@@ -42,17 +43,33 @@ pub(crate) enum Field {
     CustomBase,
     CustomModel,
     CustomKeyEnv,
+    McpUrl,
+    McpTokenEnv,
+    MapPointA,
+    MapPointB,
+    MapInput,
+    StudioTopic,
+    StudioSubtopic,
+    StudioIdea,
+    StudioNotes,
+    StudioQuote,
+    StudioBody,
+    /// One chip on the Equation tab. The keystrokes stay in memory until typing pauses.
+    OperatorLine,
 }
 
 pub(crate) struct ColumnUi {
     pub(crate) topic: Topic,
     pub(crate) view: ColumnView,
-    cached: Option<termy_x::trends_desk::StoredReport>,
+    pub(crate) cached: Option<termy_x::trends_desk::StoredReport>,
     pub(crate) tags: Vec<(String, ChangeTag)>,
 }
 
+/// One clear prompt for the one-time desk Chrome setup.
+const DESK_SETUP_PROMPT: &str = "Desk Chrome isn't connected yet. Launch the desk Chrome, install the OpenCLI extension, and sign in to X there once. Reads stay off your everyday Chrome.";
+
 pub struct TrendsDesk {
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) search_focus: FocusHandle,
     pub(crate) options: DeskOptions,
     pub(crate) data_root: PathBuf,
@@ -63,16 +80,16 @@ pub struct TrendsDesk {
     pub(crate) columns: Vec<ColumnUi>,
     pub(crate) surface: Surface,
     pub(crate) field: Option<Field>,
-    focus_text: String,
+    pub(crate) focus_text: String,
     pub(crate) filter_text: String,
-    topic_name: String,
-    topic_desc: String,
-    ai_base_text: String,
-    ai_model_text: String,
-    ai_key_text: String,
-    hermes_base_text: String,
-    hermes_model_text: String,
-    hermes_key_text: String,
+    pub(crate) topic_name: String,
+    pub(crate) topic_desc: String,
+    pub(crate) ai_base_text: String,
+    pub(crate) ai_model_text: String,
+    pub(crate) ai_key_text: String,
+    pub(crate) hermes_base_text: String,
+    pub(crate) hermes_model_text: String,
+    pub(crate) hermes_key_text: String,
     pub(crate) hermes_pill: String,
     pub(crate) agent_pane: Option<termy_x::trends_desk::AgentPane>,
     pub(crate) agent_input: bool,
@@ -87,7 +104,7 @@ pub struct TrendsDesk {
     pub(crate) draft_note: String,
     replies: Vec<InspectedPost>,
     reply_note: String,
-    history: Vec<termy_x::trends_desk::StoredReport>,
+    pub(crate) history: Vec<termy_x::trends_desk::StoredReport>,
     history_index: Option<usize>,
     pub(crate) card_replies: HashMap<String, ReplyPhase>,
     pub(crate) takes: HashMap<String, termy_x::trends_desk::TakeDraft>,
@@ -96,12 +113,16 @@ pub struct TrendsDesk {
     pub(crate) selected: Option<String>,
     pub(crate) scroll_offsets: HashMap<String, f32>,
     pub(crate) scroll_handles: HashMap<String, gpui_kit::ScrollHandle>,
+    pub(crate) autoscroll: Option<termy_x::trends_desk::AutoScroll>,
+    pub(crate) autoscroll_ticking: bool,
+    pub(crate) autoscroll_tick_at: Option<Instant>,
     pub(crate) popout: Option<EditPopout>,
     pub(crate) pop_caret: termy_x::draft_edit::DraftCaret,
     pub(crate) pack: termy_x::trends_desk::PackFile,
     pub(crate) palette: bool,
     pub(crate) palette_query: String,
     pub(crate) board: String,
+    pub(crate) linked: Option<crate::xl_link::LinkedLoad>,
     pub(crate) x_panel: Option<gpui_kit::Entity<crate::x_panel::XPanel>>,
     pub(crate) last_host: Option<termy_x::trends_desk::WindowRect>,
     pub(crate) last_host_key: Option<(termy_x::trends_desk::WindowRect, bool)>,
@@ -109,12 +130,24 @@ pub struct TrendsDesk {
     pub(crate) session: SessionStatus,
     generation: u64,
     cancel: Arc<AtomicBool>,
+    /// Held while this app owns the shared desk refresh loop. The other app
+    /// (XL or Unified) is refused and reads the shared reports instead.
+    pub(crate) refresh_lock: Option<crate::xl_refresh_lock::RefreshLock>,
+    pub(crate) refresh_owner: bool,
+    /// The desk Chrome this app launched. Only this instance is killed on exit.
+    pub(crate) desk_chrome: Option<std::process::Child>,
     pub(crate) busy: bool,
     started: bool,
     pub(crate) frame: DeskFrame,
     pub(crate) anim_target: Option<f32>,
     pub(crate) close_hooked: bool,
     fitted: bool,
+    /// Hosted inside the Termy X main window as a docked pane (not its own
+    /// OS window). When true, render() skips the OS-window follow/fit/close
+    /// hooks and takes its width from `host_width`.
+    pub hosted: bool,
+    /// Pane width supplied by the host while `hosted` (drives column count).
+    pub host_width: f32,
     pub(crate) card_window: usize,
     pub(crate) media: xl_media::MediaDesk,
     pub(crate) take_epoch: u64,
@@ -122,7 +155,21 @@ pub struct TrendsDesk {
     pub(crate) reply_edit: Option<termy_x::draft_edit::ReplyEditor>,
     pub(crate) reply_drag: bool,
     pub(crate) reply_layout: termy_x::draft_edit::ReplyLayout,
+    /// The blink phase every text editor paints its caret with.
+    pub(crate) caret_blink_on: bool,
+    /// The last keystroke in any editor, so the caret stays solid while
+    /// typing instead of blinking off between characters.
+    pub(crate) last_editor_edit: Option<std::time::Instant>,
+    /// MCP connection status and the server's tool names, from the last
+    /// "Connect" press.
+    pub(crate) mcp_status: String,
+    pub(crate) mcp_tools: Vec<String>,
+    pub(crate) mcp_connecting: bool,
     pub(crate) provider_menu: bool,
+    /// Scanner lane: the latest velocity cards and tracker alerts.
+    pub(crate) scanner_cards: Vec<termy_x::trends_desk::ScannerCard>,
+    pub(crate) scanner_busy: bool,
+    pub(crate) tracker_alerts: Vec<termy_x::trends_desk::TrackerAlert>,
     pub(crate) extra_models: Vec<(String, String)>,
     pub(crate) verify_line: String,
     pub(crate) verify_ok: Option<bool>,
@@ -134,10 +181,21 @@ pub struct TrendsDesk {
     pub(crate) take_generating: bool,
     pub(crate) take_started: Option<Instant>,
     pub(crate) take_banner: String,
+    pub(crate) why_popping: String,
+    pub(crate) why_popping_for: String,
+    pub(crate) hook_choice: Option<u8>,
+    pub(crate) hook_picks: Vec<u8>,
+    pub(crate) hook_picks_for: String,
+    /// The Ignition brief, computed off the UI thread and cached here.
+    pub(crate) ignition: Option<termy_x::trends_desk::ignition::IgnitionBrief>,
+    pub(crate) ignition_busy: bool,
+    pub(crate) hook_menu: bool,
     pub(crate) stream_take: String,
     pub(crate) more_take: bool,
     pub(crate) draft_busy: HashSet<String>,
     pub(crate) draft_errors: HashMap<String, String>,
+    pub(crate) dk: xl_loop::LoopUi,
+    pub(crate) studio: xl_post_studio::StudioUi,
 }
 
 #[derive(Clone)]
@@ -150,6 +208,7 @@ pub(crate) struct InlineRead {
 impl TrendsDesk {
     pub fn new(options: DeskOptions, cx: &mut Context<Self>) -> Self {
         let data_root = termy_xl_data_root();
+        let tracker_alerts = termy_x::trends_desk::load_tracker_alerts(&data_root);
         let (store, writable) = match DeskStore::open_isolated(&data_root) {
             Ok(store) => (store, true),
             Err(_) => (
@@ -221,7 +280,8 @@ impl TrendsDesk {
             config.hermes_model.clone()
         };
         let hermes_key_text = config.hermes_api_key.clone();
-        Self {
+        let dk = xl_loop::LoopUi::load(&data_root, writable);
+        let mut desk = Self {
             focus_handle: cx.focus_handle(),
             search_focus: cx.focus_handle(),
             options,
@@ -232,7 +292,7 @@ impl TrendsDesk {
             focus_text: settings.focus.clone(),
             settings,
             columns,
-            surface: Surface::Columns,
+            surface: Surface::Ignition,
             field: None,
             filter_text: String::new(),
             topic_name: String::new(),
@@ -254,7 +314,7 @@ impl TrendsDesk {
             free_halted: false,
             draft_text: String::new(),
             draft_reply_to: None,
-            draft_note: "Drafts stay in the Termy XL data folder. Copy to Termy X is a separate step and does not post.".into(),
+            draft_note: "Drafts stay in the Ignition data folder. Copy to Termy X is a separate step and does not post.".into(),
             replies: Vec::new(),
             reply_note: "Inspect replies reads a thread. It does not post.".into(),
             history,
@@ -266,12 +326,16 @@ impl TrendsDesk {
             selected: None,
             scroll_offsets: HashMap::new(),
             scroll_handles: HashMap::new(),
+            autoscroll: None,
+            autoscroll_ticking: false,
+            autoscroll_tick_at: None,
             popout: None,
             pop_caret: termy_x::draft_edit::DraftCaret::collapsed(0),
             pack,
             palette: false,
             palette_query: String::new(),
             board: "subject".into(),
+            linked: None,
             x_panel: None,
             last_host: None,
             last_host_key: None,
@@ -283,12 +347,17 @@ impl TrendsDesk {
             },
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
+            refresh_lock: None,
+            refresh_owner: false,
+            desk_chrome: None,
             busy: false,
             started: false,
             frame,
             anim_target: None,
             close_hooked: false,
             fitted: false,
+            hosted: false,
+            host_width: 0.0,
             card_window: 12,
             media: xl_media::MediaDesk::default(),
             take_epoch: 0,
@@ -296,6 +365,11 @@ impl TrendsDesk {
             reply_edit: None,
             reply_drag: false,
             reply_layout: termy_x::draft_edit::ReplyLayout::default(),
+            caret_blink_on: true,
+            last_editor_edit: None,
+            mcp_status: String::new(),
+            mcp_tools: Vec::new(),
+            mcp_connecting: false,
             provider_menu: false,
             extra_models: Vec::new(),
             verify_line: String::new(),
@@ -308,11 +382,80 @@ impl TrendsDesk {
             take_generating: false,
             take_started: None,
             take_banner: String::new(),
+            why_popping: String::new(),
+            why_popping_for: String::new(),
+            hook_choice: None,
+            hook_picks: Vec::new(),
+            hook_picks_for: String::new(),
+            ignition: None,
+            ignition_busy: false,
+            hook_menu: false,
             stream_take: String::new(),
             more_take: false,
             draft_busy: HashSet::new(),
             draft_errors: HashMap::new(),
+            dk,
+            studio: xl_post_studio::StudioUi::default(),
+            scanner_cards: Vec::new(),
+            scanner_busy: false,
+            tracker_alerts,
+        };
+        for (id, take) in desk.pack.current_takes.clone() {
+            desk.takes.insert(
+                id,
+                termy_x::trends_desk::TakeDraft {
+                    text: take.text,
+                    source: "saved",
+                    note: String::new(),
+                    variants: Vec::new(),
+                },
+            );
         }
+        for (id, take) in termy_x::trends_desk::db::load_current(&desk.data_root) {
+            desk.takes.insert(
+                id,
+                termy_x::trends_desk::TakeDraft {
+                    text: take.text,
+                    source: "saved",
+                    note: String::new(),
+                    variants: Vec::new(),
+                },
+            );
+        }
+        let (done_ids, done_urls) = crate::xl_pack::done_ids_urls(&desk.pack, &desk.takes);
+        for column in &mut desk.columns {
+            column
+                .view
+                .posts
+                .retain(|post| !done_ids.contains(&post.id) && !done_urls.contains(&post.url));
+        }
+        desk
+    }
+
+    /// Recompute the Ignition brief. Captures a metric snapshot first, then
+    /// reads the whole brief, all off the UI thread.
+    pub(crate) fn refresh_ignition(&mut self, cx: &mut Context<Self>) {
+        if self.ignition_busy {
+            return;
+        }
+        self.ignition_busy = true;
+        let root = self.data_root.clone();
+        cx.spawn(async move |this, cx| {
+            let brief = cx
+                .background_executor()
+                .spawn(async move {
+                    let now = termy_x::time::unix_now();
+                    termy_x::trends_desk::ignition::capture(&root, now);
+                    termy_x::trends_desk::ignition::brief(&root, now)
+                })
+                .await;
+            let _ = this.update(cx, |desk, cx| {
+                desk.ignition = Some(brief);
+                desk.ignition_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn client(&self) -> OpenCliDesk {
@@ -324,59 +467,65 @@ impl TrendsDesk {
             return;
         }
         self.started = true;
+        // One refresh loop only: the first app to start takes the shared
+        // lock; the other reads the shared reports. Launch our own desk
+        // Chrome (hidden, minimized, off-screen) so reads never touch the
+        // everyday Chrome.
+        let lock = crate::xl_refresh_lock::RefreshLock::try_acquire(&self.data_root);
+        self.refresh_owner = lock.is_some();
+        self.refresh_lock = lock;
+        self.desk_chrome = crate::xl_chrome::launch_desk_chrome();
+        if !self.refresh_owner {
+            termy_x::trends_desk::append_desk_log(
+                &self.data_root,
+                "refresh lock held by another app; this window reads the shared reports",
+            );
+        }
         self.fetch_empty_subjects(cx);
         self.spawn_probe(cx);
         self.spawn_daily(cx);
         self.spawn_refresh(cx);
+        self.refresh_ignition(cx);
+        self.spawn_ignition_capture(cx);
+        self.spawn_scanner_lane(cx);
         self.spawn_follow(cx);
+        self.spawn_blink(cx);
         self.probe_hermes_models(cx);
         self.seed_agent_file();
     }
 
-    fn fetch_empty_subjects(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
+    /// How many replies are waiting in the current Reply Feed column. Used by
+    /// the Ignition panel, which should say a real number, not a guess.
+    pub(crate) fn column_fresh_count(&self) -> usize {
+        let Some(column) = self
             .columns
             .iter()
-            .filter(|column| column.view.posts.is_empty() && column.view.phase != Phase::Loading)
-            .map(|column| column.topic.id.clone())
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        self.start_run(&ids, cx);
+            .find(|column| column.topic.id == self.settings.subject_id)
+            .or_else(|| self.columns.first())
+        else {
+            return 0;
+        };
+        self.visible_posts(column).len()
     }
 
-    fn spawn_probe(&mut self, cx: &mut Context<Self>) {
-        let config = self.config.clone();
-        cx.spawn(async move |this, cx| {
-            let status = cx
-                .background_executor()
-                .spawn(async move {
-                    OpenCliDesk::new(&config, Arc::new(SystemRunner)).probe(&AtomicBool::new(false))
-                })
-                .await;
-            let _ = this.update(cx, |desk, cx| {
-                let cached = desk
-                    .columns
-                    .iter()
-                    .any(|column| !column.view.posts.is_empty() || column.cached.is_some());
-                desk.session = status;
-                if desk.session.state == SessionState::ProbeFailed {
-                    termy_x::trends_desk::append_desk_log(
-                        &desk.data_root,
-                        &format!("opencli probe: {}", desk.session.detail),
-                    );
-                }
-                if desk.session.state == SessionState::ProbeFailed && cached {
-                    desk.session.label =
-                        "Saved reports are loaded. OpenCLI whoami did not answer.".into();
-                    desk.session.detail =
-                        "Refresh runs a live search. The cards stay on the saved report.".into();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// File the Ignition idea into Post Studio so the user's one click lands
+    /// them in the editor with the idea already loaded.
+    pub(crate) fn use_ignition_idea(&mut self, cx: &mut Context<Self>) {
+        let Some(idea) = self.ignition.as_ref().and_then(|brief| brief.idea.clone()) else {
+            self.action_note = "No idea to load yet. Open the Content Map.".into();
+            cx.notify();
+            return;
+        };
+        self.studio.idea = idea.title.clone();
+        if self.studio.notes.trim().is_empty() {
+            self.studio.notes = idea.text;
+        }
+        self.studio.editor = termy_x::draft_edit::ReplyEditor::new("");
+        self.studio.variants.clear();
+        self.studio.active_variant = 0;
+        self.studio.status = "Idea loaded. Press Draft 3 Angles to write it.".into();
+        self.action_note = "Sent the Ignition idea to Create Post.".into();
+        self.nav(Nav::PostStudio, cx);
     }
 
     fn spawn_follow(&mut self, cx: &mut Context<Self>) {
@@ -455,7 +604,9 @@ impl TrendsDesk {
             } else {
                 "OpenCLI"
             };
-            let sort_label = if column.topic.sort == "popular" {
+            let sort_label = if column.topic.sort == termy_x::trends_desk::HIDDEN20_SORT {
+                "Hidden 20m"
+            } else if column.topic.sort == "popular" {
                 "Top"
             } else {
                 "Newest"
@@ -537,6 +688,7 @@ impl TrendsDesk {
         outcomes: Vec<RunOutcome>,
         saved: Vec<Option<termy_x::trends_desk::StoredReport>>,
     ) {
+        let (done_ids, done_urls) = crate::xl_pack::done_ids_urls(&self.pack, &self.takes);
         for (outcome, written) in outcomes.into_iter().zip(saved) {
             let Some(column) = self
                 .columns
@@ -551,7 +703,26 @@ impl TrendsDesk {
                 .map(|report| report.posts.iter().map(|post| post.url.clone()).collect())
                 .unwrap_or_default();
             column.view = column_from_outcome(&outcome, column.cached.as_ref());
+            if outcome.kind == OutcomeKind::Error
+                && termy_x::trends_desk::desk_profile_missing(&outcome.message)
+            {
+                self.action_note = DESK_SETUP_PROMPT.into();
+            }
             if outcome.kind == OutcomeKind::Fresh {
+                column
+                    .view
+                    .posts
+                    .retain(|post| !done_ids.contains(&post.id) && !done_urls.contains(&post.url));
+                let now = termy_x::time::unix_now();
+                termy_x::trends_desk::db::save_posts(&self.data_root, &column.view.posts, now);
+                termy_x::trends_desk::db::save_run(
+                    &self.data_root,
+                    &outcome.topic_id,
+                    &column.view.query,
+                    "fresh",
+                    column.view.posts.len(),
+                    now,
+                );
                 let urls: Vec<String> = outcome.posts.iter().map(|post| post.url.clone()).collect();
                 column.tags = termy_x::trends_desk::diff_urls(&previous_urls, &urls);
                 if let Some(report) = written {
@@ -632,7 +803,7 @@ impl TrendsDesk {
         self.draft_reply_to = prep.reply_to;
         self.draft_note = match (prep.saved_id, prep.save_error) {
             (Some(id), None) => format!(
-                "Saved draft {id} in the Termy XL data folder. It was not copied to Termy X and it was not posted."
+                "Saved draft {id} in the Ignition data folder. It was not copied to Termy X and it was not posted."
             ),
             (_, Some(error)) => format!("Draft kept in this window. Save failed: {error}"),
             (None, None) => "Draft kept in this window.".into(),
@@ -660,6 +831,12 @@ impl TrendsDesk {
 
     fn popout_key(&mut self, key: &str, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.agent_input && !self.popout.as_ref().is_some_and(|pop| pop.open) {
+            if key == "escape" && self.autoscroll.is_some() {
+                self.stop_autoscroll();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             if key == "escape" {
                 self.agent_input = false;
                 cx.notify();
@@ -775,10 +952,8 @@ impl TrendsDesk {
         };
         self.reply_edit = None;
         let closed = close_editor(&pop);
-        self.card_replies.insert(
-            pop.card_id.clone(),
-            edit_reply(&ReplyPhase::Idle, closed.draft),
-        );
+        self.card_replies
+            .insert(pop.card_id, edit_reply(&ReplyPhase::Idle, closed.draft));
     }
 
     pub(crate) fn provider_probe(&self) -> (String, String, String) {
@@ -802,125 +977,6 @@ impl TrendsDesk {
         self.take_started = Some(Instant::now());
         self.take_banner.clear();
         self.spawn_one_take(id, true, cx);
-    }
-
-    fn save_model(&mut self, cx: &mut Context<Self>) {
-        self.config.ai_base_url = self.ai_base_text.trim().to_string();
-        self.config.ai_model = self.ai_model_text.trim().to_string();
-        self.config.ai_api_key = self.ai_key_text.trim().to_string();
-        self.config.ai_explicit = !self.config.ai_base_url.is_empty();
-        self.free_halted = false;
-        self.model_notice.clear();
-        self.model_detail.clear();
-        match self.config.save_ai(
-            &self.config.ai_base_url,
-            &self.config.ai_model,
-            &self.config.ai_api_key,
-        ) {
-            Ok(()) => {
-                self.draft_note =
-                    "Saved the free model in Termy XL. The key stays in that file and is not logged."
-                        .into();
-            }
-            Err(error) => self.draft_note = error,
-        }
-        cx.notify();
-    }
-
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings.focus = self.focus_text.trim().to_string();
-        if let Err(error) = self.store.save_settings(&self.settings) {
-            self.draft_note = error;
-        }
-        cx.notify();
-    }
-
-    fn add_topic(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = termy_x::trends_desk::slug_id(&self.topic_name) else {
-            self.draft_note = "Column name needs a letter or number.".into();
-            cx.notify();
-            return;
-        };
-        if self.columns.iter().any(|column| column.topic.id == id) {
-            self.draft_note = format!("Column {id} already exists.");
-            cx.notify();
-            return;
-        }
-        let topic = Topic {
-            id,
-            name: self.topic_name.trim().to_string(),
-            desc: self.topic_desc.trim().to_string(),
-            search_source: termy_x::trends_desk::default_search_source(),
-            sort: termy_x::trends_desk::default_sort(),
-        };
-        self.columns.push(ColumnUi {
-            view: column_from_cache(None),
-            topic: topic.clone(),
-            cached: None,
-            tags: Vec::new(),
-        });
-        let topics: Vec<Topic> = self
-            .columns
-            .iter()
-            .map(|column| column.topic.clone())
-            .collect();
-        if let Err(error) = self.store.save_topics(&topics) {
-            self.draft_note = error;
-        } else {
-            self.topic_name.clear();
-            self.topic_desc.clear();
-        }
-        let _ = topic;
-        cx.notify();
-    }
-
-    fn shift_subject(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .columns
-            .iter()
-            .position(|column| column.topic.id == self.settings.subject_id)
-        else {
-            return;
-        };
-        let Some(next) = termy_x::trends_desk::shift_index(self.columns.len(), index, delta) else {
-            return;
-        };
-        self.columns.swap(index, next);
-        self.persist_topics();
-        cx.notify();
-    }
-
-    fn remove_subject(&mut self, cx: &mut Context<Self>) {
-        if self.columns.len() <= 1 {
-            self.draft_note = "Keep at least one subject.".into();
-            cx.notify();
-            return;
-        }
-        let Some(index) = self
-            .columns
-            .iter()
-            .position(|column| column.topic.id == self.settings.subject_id)
-        else {
-            return;
-        };
-        self.columns.remove(index);
-        if let Some(column) = self.columns.get(index.min(self.columns.len() - 1)) {
-            self.settings.subject_id = column.topic.id.clone();
-        }
-        self.persist_topics();
-        let _ = self.store.save_settings(&self.settings);
-        cx.notify();
-    }
-
-    fn persist_topics(&mut self) {
-        let topics: Vec<Topic> = self
-            .columns
-            .iter()
-            .map(|column| column.topic.clone())
-            .collect();
-        if let Err(error) = self.store.save_topics(&topics) {
-            self.draft_note = error;
-        }
     }
 
     fn selected_copy(&self) -> Option<String> {
@@ -949,13 +1005,7 @@ impl TrendsDesk {
     }
 
     pub(crate) fn show_thread(&mut self, id: &str) {
-        let Some(post) = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
-            .find(|post| post.id == id)
-            .cloned()
-        else {
+        let Some(post) = self.all_posts().find(|post| post.id == id).cloned() else {
             self.action_note = "That post is not in this window.".into();
             return;
         };
@@ -972,9 +1022,7 @@ impl TrendsDesk {
     pub(crate) fn show_profile(&mut self, handle: &str) {
         let handle = handle.trim().trim_start_matches('@');
         let posts: Vec<String> = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
+            .all_posts()
             .filter(|post| post.author == handle)
             .map(|post| post.text.clone())
             .collect();
@@ -1025,13 +1073,7 @@ impl TrendsDesk {
     }
 
     pub(crate) fn open_quote(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(post) = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
-            .find(|post| post.id == id)
-            .cloned()
-        else {
+        let Some(post) = self.all_posts().find(|post| post.id == id).cloned() else {
             self.action_note = "That post is not in this window.".into();
             cx.notify();
             return;
@@ -1088,14 +1130,13 @@ impl TrendsDesk {
             && (mods.control || mods.platform)
             && self.field.is_none()
             && !self.popout.as_ref().is_some_and(|pop| pop.open)
+            && let Some(text) = self.selected_copy()
         {
-            if let Some(text) = self.selected_copy() {
-                self.copy_text(&text, cx);
-                self.action_note = termy_x::trends_desk::copied_mark().into();
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
+            self.copy_text(&text, cx);
+            self.action_note = termy_x::trends_desk::copied_mark().into();
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
         self.on_key_rest(event, window, cx);
     }
@@ -1119,7 +1160,10 @@ impl TrendsDesk {
             return;
         }
         if key == "x" && mods.shift && (mods.control || mods.platform) {
-            self.toggle_frame(window, cx);
+            // Ctrl+Shift+X inside Ignition hands focus to the regular Termy
+            // window (launching it when closed) — the same chord toggles the
+            // X panel in Termy, so both windows stay one keystroke apart.
+            crate::xl_host::focus_or_launch_termy();
             cx.stop_propagation();
             return;
         }
@@ -1194,55 +1238,37 @@ impl TrendsDesk {
             self.field = None;
             return;
         }
-        if key == "enter" && self.field == Some(Field::Focus) {
+        if key == "enter" && self.field == Some(Field::MapInput) {
+            self.map_enter();
+            cx.notify();
+            return;
+        }
+        if key == "enter"
+            && matches!(
+                self.field,
+                Some(Field::Focus | Field::ReplyAs | Field::McpUrl | Field::McpTokenEnv)
+            )
+        {
             self.save_settings(cx);
             self.field = None;
+            return;
+        }
+        if key == "enter" && self.field == Some(Field::OperatorLine) {
+            self.flush_operator_if_dirty();
+            self.field = None;
+            cx.notify();
             return;
         }
         let Some(field) = self.field else {
             return;
         };
-        let text = self.field_text(field);
-        if mods.platform || mods.control {
-            return;
-        }
-        if key == "backspace" {
-            text.pop();
-        } else if let Some(ch) = event.keystroke.key_char.as_deref()
-            && !ch.is_empty()
-            && ch.chars().all(|item| item != '\u{7f}')
-        {
-            if text.chars().count() < 240 {
-                text.push_str(ch);
-            }
-        } else {
-            return;
-        }
-        cx.stop_propagation();
-        cx.notify();
+        let _ = self.edit_active_field_key(field, key, event, cx);
     }
 
-    fn field_text(&mut self, field: Field) -> &mut String {
-        match field {
-            Field::Focus => &mut self.focus_text,
-            Field::Filter => &mut self.filter_text,
-            Field::TopicName => &mut self.topic_name,
-            Field::TopicDesc => &mut self.topic_desc,
-            Field::Draft => &mut self.draft_text,
-            Field::DailyAt => &mut self.settings.daily_at,
-            Field::AiBase => &mut self.ai_base_text,
-            Field::AiModel => &mut self.ai_model_text,
-            Field::AiKey => &mut self.ai_key_text,
-            Field::HermesBase => &mut self.hermes_base_text,
-            Field::HermesModel => &mut self.hermes_model_text,
-            Field::HermesKey => &mut self.hermes_key_text,
-            Field::CustomBase => &mut self.settings.custom_base,
-            Field::CustomModel => &mut self.settings.custom_model,
-            Field::CustomKeyEnv => &mut self.settings.custom_key_env,
-        }
-    }
-
-    fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+    pub(crate) fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        // Leaving a tab flushes pending keystrokes. Neither write is per character.
+        self.flush_map_if_dirty();
+        self.flush_operator_if_dirty();
         if self.popout.as_ref().is_some_and(|pop| pop.open) {
             self.close_popout();
         }
@@ -1288,7 +1314,7 @@ pub fn run_standalone() {
     set_standalone_app_id();
     let root = termy_xl_data_root();
     termy_x::trends_desk::install_panic_log(&root);
-    termy_x::trends_desk::append_desk_log(&root, "INFO startup: opening Termy XL");
+    termy_x::trends_desk::append_desk_log(&root, "INFO startup: opening Ignition");
     let Some(_instance) = crate::xl_instance::claim(&root) else {
         termy_x::trends_desk::append_desk_log(
             &root,
@@ -1321,14 +1347,15 @@ pub fn run_standalone() {
 }
 
 /// Taskbar identity for the standalone window only.
-/// The Termy process keeps `lassejlv.Termy`, so the two shortcuts stay separate.
+/// Ignition gets its own AppUserModelID so its taskbar button, icon and
+/// pinning stay separate from Termy. The shortcut must set the same value.
 #[cfg(target_os = "windows")]
 fn set_standalone_app_id() {
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     if let Err(error) =
-        unsafe { SetCurrentProcessExplicitAppUserModelID(windows::core::w!("lassejlv.TermyXL")) }
+        unsafe { SetCurrentProcessExplicitAppUserModelID(windows::core::w!("com.ignition.desk")) }
     {
-        log::warn!("Failed to set the Termy XL AppUserModelID: {error}");
+        log::warn!("Failed to set the Ignition AppUserModelID: {error}");
     }
 }
 
@@ -1338,18 +1365,26 @@ fn set_standalone_app_id() {}
 impl Render for TrendsDesk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_started(cx);
-        self.ensure_close_hook(window, cx);
+        if !self.hosted {
+            self.ensure_close_hook(window, cx);
+        }
         self.focus_open_media(window, cx);
         self.ensure_scrolls();
+        self.ensure_pane_scrolls();
         self.maybe_refresh(cx);
-        self.follow_host(window, cx);
+        if !self.hosted {
+            self.follow_host(window, cx);
+        }
         self.pull_agent_output();
-        if !self.fitted {
+        if !self.hosted && !self.fitted {
             self.fitted = crate::xl_host::fit_window(window);
         }
-        let width: f32 = window.viewport_size().width.into();
+        let width: f32 = if self.hosted && self.host_width > 0.0 {
+            self.host_width
+        } else {
+            window.viewport_size().width.into()
+        };
         let mut root = div()
-            .id("trends-desk")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_key(event, window, cx);
@@ -1358,7 +1393,8 @@ impl Render for TrendsDesk {
             .flex()
             .flex_col()
             .bg(rgb(0x070b14))
-            .text_color(rgb(0xe5e5ea));
+            .text_color(rgb(0xe5e5ea))
+            .font(crate::trends_desk::design::ui_font());
         if width <= DOCK_WIDTH + 8.0 {
             root = root.items_center().justify_center().child(self.xl_mark(cx));
         } else {
@@ -1368,22 +1404,26 @@ impl Render for TrendsDesk {
                 .child(self.header(per_row, cx))
                 .child(self.nav_bar(cx))
                 .child({
-                    let mut body = div()
-                        .id("trends-desk-body")
+                    let mut body = self
+                        .scroll_pane(termy_x::trends_desk::PANE_BODY, cx)
                         .flex_1()
                         .min_h(px(0.0))
                         .p(px(16.0));
-                    if surface != Surface::Columns {
-                        body = body.overflow_y_scroll();
-                    }
                     body = body
                         .relative()
                         .child(self.reader_bar(cx))
                         .child(match surface {
+                            Surface::Ignition => self.ignition_view(cx),
                             Surface::Columns => self.columns_view(width, per_row, cx),
+                            Surface::PostStudio => self.studio_view(cx),
                             Surface::History => self.history_view(cx),
                             Surface::Replies => self.replies_view(cx),
                             Surface::Draft => self.draft_view(cx),
+                            Surface::ContentMap => self.content_map_view(cx),
+                            Surface::Vault => self.vault_view(cx),
+                            Surface::Playbook => self.playbook_view(width, cx),
+                            Surface::Operator => self.operator_view(width, cx),
+                            Surface::Scanner => self.scanner_view(cx),
                             Surface::Settings => self.settings_view(cx),
                         });
                     body
@@ -1402,13 +1442,28 @@ impl Render for TrendsDesk {
         if let Some(close) = self.media_close(cx) {
             root = root.child(close);
         }
-        root
+        if let Some(mark) = self.autoscroll_marker() {
+            root = root.child(mark);
+        }
+        self.wire_autoscroll_root(root, cx)
     }
 }
 
 mod chrome;
+mod desk_loops;
 #[path = "../xl_agents.rs"]
 mod xl_agents;
+#[path = "../xl_autoscroll.rs"]
+mod xl_autoscroll;
+#[path = "../xl_ignition_view.rs"]
+mod xl_ignition_view;
+#[path = "../xl_loop.rs"]
+pub(crate) mod xl_loop;
+#[path = "../xl_scanner_view.rs"]
+mod xl_scanner_view;
+mod scanner_lane;
 #[path = "../xl_media.rs"]
 mod xl_media;
+#[path = "../xl_post_studio.rs"]
+mod xl_post_studio;
 pub(crate) use chrome::{HintView, button, page_button};

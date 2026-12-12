@@ -1,4 +1,4 @@
-//! Termy XL extras: heat, tone, variants, filters, hit list, receipts, keys.
+//! Ignition extras: heat, tone, variants, filters, hit list, receipts, keys.
 //!
 //! Nothing here posts. A key never maps to send. Treg failures stay errors.
 
@@ -20,10 +20,11 @@ pub enum TakeTone {
     Contrarian,
     Supportive,
     Hype,
+    Question,
 }
 
 impl TakeTone {
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::Spicy,
             Self::Funny,
@@ -31,6 +32,7 @@ impl TakeTone {
             Self::Contrarian,
             Self::Supportive,
             Self::Hype,
+            Self::Question,
         ]
     }
 
@@ -41,6 +43,7 @@ impl TakeTone {
             "contrarian" => Self::Contrarian,
             "supportive" => Self::Supportive,
             "hype" => Self::Hype,
+            "question" | "ask" => Self::Question,
             _ => Self::Spicy,
         }
     }
@@ -53,13 +56,19 @@ impl TakeTone {
             Self::Contrarian => "Contrarian",
             Self::Supportive => "Supportive",
             Self::Hype => "Hype",
+            Self::Question => "Question",
         }
     }
 }
 
 /// The three chips in the card's reply panel. Data is shown as Smart.
-pub fn panel_tones() -> [TakeTone; 3] {
-    [TakeTone::Funny, TakeTone::Data, TakeTone::Spicy]
+pub fn panel_tones() -> [TakeTone; 4] {
+    [
+        TakeTone::Funny,
+        TakeTone::Data,
+        TakeTone::Spicy,
+        TakeTone::Question,
+    ]
 }
 
 pub fn panel_tone_name(tone: TakeTone) -> &'static str {
@@ -190,6 +199,7 @@ pub fn provider_drafts(
         | TakeProvider::Vyce
         | TakeProvider::Muse
         | TakeProvider::Agy
+        | TakeProvider::Cmcd
         | TakeProvider::Custom => Err("model reply required".into()),
         TakeProvider::Treg => {
             let draft = treg?;
@@ -270,6 +280,35 @@ pub fn status_id(url: &str) -> Option<String> {
     if id.is_empty() { None } else { Some(id) }
 }
 
+/// A post URL on X's own domain. Pro (TweetDeck) links — `pro.x.com`,
+/// including `/photo/N` and query cruft like `?actAsUserId=` — carry the
+/// same `/status/<id>` path, and every OpenCLI call and reply target needs
+/// them rewritten to x.com before use.
+pub fn canonical_status_url(url: &str) -> Option<String> {
+    let id = status_id(url)?;
+    // Keep the author segment when the link has one ("<author>/status/<id>");
+    // pro photo links include it and x.com needs it to resolve.
+    let before_status = url.split("/status/").next().unwrap_or("");
+    let author = before_status
+        .rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("");
+    let author = author.split(['?', '#']).next().unwrap_or(author);
+    let host = if url.contains("pro.x.com") {
+        format!("https://x.com/{author}")
+    } else {
+        url.split("/status/")
+            .next()
+            .unwrap_or("https://x.com")
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("https://x.com")
+            .trim_end_matches('/')
+            .to_string()
+    };
+    Some(format!("{host}/status/{id}"))
+}
+
 pub fn status_urls(body: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = body;
@@ -289,6 +328,18 @@ pub fn status_urls(body: &str) -> Vec<String> {
         rest = &rest[end..];
     }
     found
+}
+
+/// The numeric status id in a post URL, or empty. Used to key `published`.
+pub fn status_id_from_url(url: &str) -> Option<String> {
+    status_id(url)
+}
+
+/// Any X or X Pro link the user pastes becomes an x.com status URL. Used
+/// everywhere a URL feeds OpenCLI, a reply target, or a browser open.
+pub fn normalize_status_link(url: &str) -> String {
+    let trimmed = url.trim();
+    canonical_status_url(trimmed).unwrap_or_else(|| trimmed.to_string())
 }
 
 /// Parent id and URL stay separate from the reply OpenCLI actually created.
@@ -437,9 +488,15 @@ pub struct PackFile {
     /// Generated takes for one tweet, oldest first. The carousel reads this.
     #[serde(default)]
     pub takes: HashMap<String, Vec<SavedTake>>,
+    /// The current/latest take per card. This is what reopening a post shows.
+    #[serde(default)]
+    pub current_takes: HashMap<String, SavedTake>,
     /// Parent status URL to the author's handle, without the @.
     #[serde(default)]
     pub authors: HashMap<String, String>,
+    /// Daily reply goal shown on the HUD (Pascio: 20 useful replies a day).
+    #[serde(default = "default_reply_goal")]
+    pub reply_goal: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,7 +513,10 @@ fn default_true() -> bool {
     true
 }
 fn default_refresh_minutes() -> u64 {
-    10
+    15
+}
+fn default_reply_goal() -> u32 {
+    super::growth::DEFAULT_REPLY_GOAL
 }
 
 impl Default for PackFile {
@@ -468,11 +528,13 @@ impl Default for PackFile {
             tone: default_tone(),
             sort_heat: false,
             refresh_on: true,
-            refresh_minutes: 10,
+            refresh_minutes: 15,
             last_refresh: None,
             seen: HashMap::new(),
             takes: HashMap::new(),
+            current_takes: HashMap::new(),
             authors: HashMap::new(),
+            reply_goal: default_reply_goal(),
         }
     }
 }
@@ -681,6 +743,8 @@ pub fn format_clock(unix: i64, offset_secs: i32) -> String {
 
 pub fn hud_line(
     sent_today: usize,
+    reply_goal: u32,
+    sent_total: usize,
     drafts: usize,
     provider: &str,
     last_refresh: Option<i64>,
@@ -688,7 +752,10 @@ pub fn hud_line(
 ) -> String {
     let refresh =
         last_refresh.map_or_else(|| "never".to_string(), |at| format_clock(at, offset_secs));
-    format!("{sent_today} sent today · {drafts} drafts · {provider} · refresh {refresh}")
+    format!(
+        "{} · {sent_total} total · {drafts} drafts · {provider} · refresh {refresh}",
+        super::growth::reply_goal_line(sent_today, reply_goal)
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -861,7 +928,7 @@ pub fn remember_saved_take(
         return;
     }
     let list = pack.takes.entry(card_id.to_string()).or_default();
-    if list.last().is_some_and(|item| item.text == text) {
+    if list.iter().any(|item| item.text == text) {
         return;
     }
     list.push(SavedTake {
@@ -960,6 +1027,48 @@ pub fn sends_on_key(key: &str, ctrl: bool, shift: bool) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Pro (TweetDeck) links carry the same /status/<id> path and must work
+    /// anywhere an x.com link does: replies, quote pulls, browser opens.
+    /// The exact pro URLs from the wild, including photo pages and the
+    /// actAsUserId query.
+    #[test]
+    fn pro_links_canonicalize_to_x_com() {
+        assert_eq!(
+            canonical_status_url(
+                "https://pro.x.com/stanleybystan/status/2128127321039339768/photo/1"
+            ),
+            Some("https://x.com/stanleybystan/status/2128127321039339768".to_string())
+        );
+        assert_eq!(
+            canonical_status_url(
+                "https://pro.x.com/stanleybystan/status/2128127321039339768/photo/2?actAsUserId="
+            ),
+            Some("https://x.com/stanleybystan/status/2128127321039339768".to_string())
+        );
+        assert_eq!(
+            canonical_status_url("https://pro.x.com/i/decks/1675605869931687940"),
+            None,
+            "a deck is not a post"
+        );
+        assert_eq!(
+            canonical_status_url("https://x.com/ada/status/42?utm=x"),
+            Some("https://x.com/ada/status/42".to_string()),
+            "x.com links keep their host, minus the query"
+        );
+        assert_eq!(
+            normalize_status_link(
+                "  https://pro.x.com/stanleybystan/status/2128127321039339768/photo/1  "
+            ),
+            "https://x.com/stanleybystan/status/2128127321039339768"
+        );
+        assert_eq!(
+            status_id_from_url(
+                "https://pro.x.com/stanleybystan/status/2128127321039339768/photo/2?actAsUserId="
+            ),
+            Some("2128127321039339768".to_string())
+        );
+    }
 
     struct OkPoster;
     impl super::super::cards::ReplyPoster for OkPoster {
@@ -1060,7 +1169,9 @@ mod tests {
         assert_eq!(flip_variant(2, 1, 3), 0);
         assert_eq!(flip_variant(0, -1, 3), 2);
         let names: Vec<_> = panel_tones().into_iter().map(panel_tone_name).collect();
-        assert_eq!(names, vec!["Funny", "Smart", "Spicy"]);
+        assert_eq!(names, vec!["Funny", "Smart", "Spicy", "Question"]);
+        assert_eq!(TakeTone::parse("question"), TakeTone::Question);
+        assert_eq!(next_tone("Hype"), TakeTone::Question);
         assert_eq!(TakeTone::parse("smart"), TakeTone::Data);
         assert_eq!(panel_tone_name(TakeTone::parse("Smart")), "Smart");
         assert_eq!(next_tone("Spicy"), TakeTone::Funny);
@@ -1261,8 +1372,8 @@ mod tests {
             "a search already in flight is not started again"
         );
         assert_eq!(new_ids(&["a".into()], &["a".into(), "b".into()]).len(), 1);
-        let line = hud_line(2, 1, "free", None, 0);
-        let stamped = hud_line(0, 0, "free", Some(1_794_432_658), 0);
+        let line = hud_line(2, 20, 5, 1, "free", None, 0);
+        let stamped = hud_line(0, 20, 14, 0, "free", Some(1_794_432_658), 0);
         assert!(!stamped.contains("1794432658"));
         assert!(stamped.contains(':'));
         let utc_2150 = 86_400 + 21 * 3600 + 50 * 60;
@@ -1277,8 +1388,12 @@ mod tests {
         let older = format_post_time(raw, posted + 50 * 3600, -6 * 3600);
         assert!(older.contains("10:32 AM"), "{older}");
         assert!(!older.contains("+0000"));
-        assert!(line.contains("2 sent"));
+        assert!(line.contains("2 / 20 sent today"));
+        assert!(line.contains("5 total"));
+        assert!(line.contains("1 drafts"));
         assert!(line.contains("free"));
+        assert!(stamped.contains("0 / 20 sent today"));
+        assert!(stamped.contains("14 total"));
     }
 
     #[test]

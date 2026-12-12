@@ -30,7 +30,7 @@ pub struct FieldRecord {
 }
 
 pub fn inventory() -> &'static [FieldRecord] {
-    &INVENTORY
+    INVENTORY
 }
 
 const INVENTORY: &[FieldRecord] = &[

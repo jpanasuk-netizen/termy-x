@@ -1,14 +1,13 @@
-//! Agent launcher for the Termy XL compose card.
+//! Agent launcher for the Ignition compose card.
 //!
 //! Opening a pane and drafting never posts. Send stays on the compose card.
 
 use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px, rgb,
 };
 use termy_x::io::Http;
 
@@ -45,6 +44,7 @@ impl AgentProc {
                 launch.program
             )
         })?;
+        termy_x::io::adopt_helper(&child);
         let output = Arc::new(Mutex::new(String::new()));
         if let Some(mut pipe) = child.stdout.take() {
             let slot = Arc::clone(&output);
@@ -195,9 +195,7 @@ impl TrendsDesk {
             return;
         };
         let Some(post) = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
+            .all_posts()
             .find(|post| post.id == pop.card_id)
             .cloned()
         else {
@@ -220,7 +218,7 @@ impl TrendsDesk {
         let tone = pop.tone.clone();
         let previous = pop.variants.clone();
         let id = pop.card_id.clone();
-        let previous_text = pop.draft.clone();
+        let previous_text = pop.draft;
         if let Some(open) = self.popout.as_mut() {
             open.draft = termy_x::trends_desk::DRAFTING_PLACEHOLDER.into();
         }
@@ -228,7 +226,7 @@ impl TrendsDesk {
             termy_x::trends_desk::DRAFTING_PLACEHOLDER.len(),
         );
         self.model_notice = format!("Drafting with {}…", provider.as_str());
-        let draft_tone = tone.clone();
+        let draft_tone = tone;
         cx.spawn(async move |this, cx| {
             let (note_tx, note_rx) = std::sync::mpsc::channel();
             let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -402,14 +400,14 @@ impl TrendsDesk {
         self.config.hermes_base_url = self.hermes_base_text.trim().to_string();
         self.config.hermes_model = self.hermes_model_text.trim().to_string();
         self.config.hermes_api_key = self.hermes_key_text.trim().to_string();
-        if self.writable {
-            if let Err(error) = std::fs::write(&path, next) {
-                self.draft_note = format!("Hermes settings stayed in this window: {error}");
-                cx.notify();
-                return;
-            }
+        if self.writable
+            && let Err(error) = std::fs::write(&path, next)
+        {
+            self.draft_note = format!("Hermes settings stayed in this window: {error}");
+            cx.notify();
+            return;
         }
-        self.draft_note = "Saved Hermes settings in Termy XL. The key is not logged.".into();
+        self.draft_note = "Saved Hermes settings in Ignition. The key is not logged.".into();
         self.probe_hermes_models(cx);
         cx.notify();
     }
@@ -466,14 +464,12 @@ impl TrendsDesk {
                     let before = desk
                         .agent_pane
                         .as_ref()
-                        .map(|pane| pane.scrollback.len())
-                        .unwrap_or(0);
+                        .map_or(0, |pane| pane.scrollback.len());
                     desk.pull_agent_output();
                     let after = desk
                         .agent_pane
                         .as_ref()
-                        .map(|pane| pane.scrollback.len())
-                        .unwrap_or(0);
+                        .map_or(0, |pane| pane.scrollback.len());
                     if after != before {
                         cx.notify();
                     }
@@ -541,9 +537,7 @@ impl TrendsDesk {
             return;
         };
         let Some(post) = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
+            .all_posts()
             .find(|post| post.id == pop.card_id)
             .cloned()
         else {
@@ -557,7 +551,7 @@ impl TrendsDesk {
         let saved_key = self.hermes_key_text.clone();
         let base = self.hermes_base_text.clone();
         let model = self.hermes_model_text.clone();
-        let card = pop.card_id.clone();
+        let card = pop.card_id;
         let work = termy_x::trends_desk::agent_work_dir(&self.data_root);
         let _ = std::fs::create_dir_all(&work);
         cx.spawn(async move |this, cx| {
@@ -607,11 +601,11 @@ impl TrendsDesk {
                 }
                 if let Some(pop) = desk.popout.as_mut().filter(|pop| pop.card_id == card) {
                     pop.variants = lines;
-                    if let Some(first) = pop.variants.first().cloned() {
-                        if pop.draft.trim().is_empty() {
-                            pop.draft = first.clone();
-                            desk.pop_caret = termy_x::draft_edit::DraftCaret::at_end(first.len());
-                        }
+                    if let Some(first) = pop.variants.first().cloned()
+                        && pop.draft.trim().is_empty()
+                    {
+                        pop.draft = first.clone();
+                        desk.pop_caret = termy_x::draft_edit::DraftCaret::at_end(first.len());
                     }
                 }
                 if notice.is_empty() {
@@ -622,10 +616,10 @@ impl TrendsDesk {
                 } else {
                     desk.draft_note = notice.clone();
                 }
-                if let Some(pane) = desk.agent_pane.as_mut() {
-                    if !notice.is_empty() {
-                        pane.notice = notice;
-                    }
+                if let Some(pane) = desk.agent_pane.as_mut()
+                    && !notice.is_empty()
+                {
+                    pane.notice = notice;
                 }
                 cx.notify();
             });
@@ -683,11 +677,10 @@ impl TrendsDesk {
                             .child(notice.clone()),
                     )
                     .child(
-                        div()
-                            .id("desk-agent-scroll")
+                        self.scroll_pane(termy_x::trends_desk::PANE_AGENT, cx)
                             .h(px(96.0))
-                            .overflow_y_scroll()
                             .text_size(px(12.0))
+                            .font(crate::trends_desk::design::mono_font())
                             .whitespace_normal()
                             .child(scroll),
                     )
@@ -760,7 +753,7 @@ fn spawn_visible(launch: &Launch, cwd: &std::path::Path) -> Result<String, Strin
                 Err(error) => last = error.to_string(),
             }
         }
-        return Err(last);
+        Err(last)
     }
     #[cfg(not(windows))]
     {

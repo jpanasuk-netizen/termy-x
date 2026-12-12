@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::repost::{embedded_original, reposted_by_field, split_bare_repost};
 use crate::model::{post_url, strip_handle};
 #[cfg(test)]
 use crate::time::parse_created_at;
@@ -14,12 +15,93 @@ use crate::time::ymd;
 pub const QUERY_LIMIT: usize = 180;
 /// Window title and shortcut label for the standalone desk.
 /// The Termy X app, its installer, and its shortcut stay named Termy.
-pub const VISIBLE_NAME: &str = "Termy XL";
+pub const VISIBLE_NAME: &str = "Ignition";
 
-pub const GPU_NOTE: &str = "The Termy XL window is drawn with Termy's GPU renderer. An OpenCLI search still waits on the network and the browser bridge; the GPU does not make that search faster.";
+pub const GPU_NOTE: &str = "The Ignition window is drawn with Termy's GPU renderer. An OpenCLI search still waits on the network and the browser bridge; the GPU does not make that search faster.";
 pub const IMAGE_QUOTE_NOTE: &str = "Photos, GIFs, and video on a card, including a quoted tweet, open in Termy. A broken image stays a small placeholder.";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// X/OpenCLI leaves a few HTML entities in post text (`&amp;`, `&#39;`, …).
+/// Decode them so cards show real characters.
+pub fn decode_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input.as_bytes()[i] == b'&'
+            && let Some((consumed, ch)) = decode_entity_at(&input[i..])
+        {
+            out.push(ch);
+            i += consumed;
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn decode_entity_at(s: &str) -> Option<(usize, char)> {
+    let rest = s.strip_prefix('&')?;
+    let semi = rest.find(';')?;
+    let name = &rest[..semi];
+    let ch = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" | "#39" | "#x27" | "#X27" => '\'',
+        "nbsp" => ' ',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "rsquo" => '’',
+        "lsquo" => '‘',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        _ => {
+            let num = name.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                num.parse::<u32>().ok()?
+            };
+            char::from_u32(code)?
+        }
+    };
+    // consumed = '&' + name + ';'
+    Some((semi + 2, ch))
+}
+
+#[cfg(test)]
+mod entity_tests {
+    use super::decode_entities;
+
+    #[test]
+    fn decodes_the_entities_opencli_leaves_in() {
+        assert_eq!(decode_entities("math &amp; science"), "math & science");
+        assert_eq!(decode_entities("a &lt;b&gt; c"), "a <b> c");
+        assert_eq!(decode_entities("it&#39;s fine"), "it's fine");
+        assert_eq!(decode_entities("it&#x27;s fine"), "it's fine");
+        assert_eq!(
+            decode_entities("plain text, no entity here"),
+            "plain text, no entity here"
+        );
+        assert_eq!(
+            decode_entities("5 &lt; 6 &amp;&amp; 7 &gt; 6"),
+            "5 < 6 && 7 > 6"
+        );
+        assert_eq!(decode_entities("emoji 🚨 &amp; ok"), "emoji 🚨 & ok");
+        assert_eq!(
+            decode_entities("not an entity &nope; here"),
+            "not an entity &nope; here"
+        );
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourcePost {
     pub id: String,
     pub author: String,
@@ -46,14 +128,38 @@ pub struct SourcePost {
     pub lang: String,
     #[serde(default)]
     pub in_reply_to: Option<String>,
+    /// Handle that reposted this post. The card shows the original with a
+    /// "reposted by" line. Never invented: it comes from the row.
+    #[serde(default)]
+    pub reposted_by: Option<String>,
 }
 
 impl SourcePost {
     pub fn from_value(value: &Value) -> Option<Self> {
-        let text = first_str(value, &["text", "full_text", "rawContent", "content"])
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        if let Some(original) = embedded_original(value)
+            && let Some(mut post) = Self::from_row(original)
+        {
+            post.reposted_by = Some(author_of(value)).filter(|by| !by.is_empty());
+            return Some(post);
+        }
+        let mut post = Self::from_row(value)?;
+        if let Some((handle, rest)) = split_bare_repost(&post.text) {
+            let by = std::mem::replace(&mut post.author, handle.to_string());
+            post.reposted_by = Some(by).filter(|by| !by.is_empty());
+            post.author_name = String::new();
+            post.text = rest.to_string();
+        } else if let Some(by) = reposted_by_field(value) {
+            post.reposted_by = Some(by);
+        }
+        Some(post)
+    }
+
+    fn from_row(value: &Value) -> Option<Self> {
+        let text = decode_entities(
+            first_str(value, &["text", "full_text", "rawContent", "content"])
+                .unwrap_or("")
+                .trim(),
+        );
         if text.is_empty() {
             return None;
         }
@@ -115,6 +221,7 @@ impl SourcePost {
             )
             .map(str::to_string)
             .filter(|id| !id.is_empty()),
+            reposted_by: None,
         })
     }
 
@@ -133,10 +240,10 @@ impl SourcePost {
     }
 }
 
-struct StatusLink {
-    id: String,
-    author: String,
-    canonical: String,
+pub(super) struct StatusLink {
+    pub(super) id: String,
+    pub(super) author: String,
+    pub(super) canonical: String,
 }
 
 fn normalize_status_link(raw: &str, author: &str, id: &str) -> Option<StatusLink> {
@@ -159,7 +266,7 @@ fn normalize_status_link(raw: &str, author: &str, id: &str) -> Option<StatusLink
     })
 }
 
-fn status_from_url(raw: &str) -> Option<StatusLink> {
+pub(super) fn status_from_url(raw: &str) -> Option<StatusLink> {
     let without_hash = raw.split('#').next().unwrap_or(raw);
     let (base, _query) = without_hash.split_once('?').unwrap_or((without_hash, ""));
     let rest = strip_http_scheme(base)?;
@@ -189,7 +296,7 @@ fn status_from_url(raw: &str) -> Option<StatusLink> {
         (String::new(), digits(id)?)
     } else {
         let status = parts.next()?;
-        if !status.eq_ignore_ascii_case("status") {
+        if !status.eq_ignore_ascii_case("status") && !status.eq_ignore_ascii_case("statuses") {
             return None;
         }
         (strip_handle(first).to_string(), digits(parts.next()?)?)
@@ -360,7 +467,7 @@ pub fn default_search_source() -> String {
     "opencli".into()
 }
 pub fn default_sort() -> String {
-    "newest".into()
+    "popular".into()
 }
 
 impl Topic {
@@ -731,9 +838,26 @@ pub struct DeskSettings {
     pub expanded_width: u32,
     #[serde(default = "default_frame_height")]
     pub frame_height: u32,
-    /// Last subject page, stored with the rest of the Termy XL settings.
+    /// Last subject page, stored with the rest of the Ignition settings.
     #[serde(default)]
     pub subject_id: String,
+    /// The user's X Pro (TweetDeck) deck URL, opened in the signed-in desk
+    /// browser from the Reply Feed header. Optional — nothing depends on it.
+    #[serde(default)]
+    pub pro_deck_url: String,
+    /// MCP server URL for tool access. Manicule by default; empty disables.
+    #[serde(default = "default_mcp_url")]
+    pub mcp_url: String,
+    /// Env var holding the MCP bearer token. A token never lives on disk.
+    #[serde(default = "default_mcp_token_env")]
+    pub mcp_token_env: String,
+}
+
+/// True for an X Pro deck link (`pro.x.com/i/decks/<digits>` or any pro.x.com
+/// URL). Decks are opened in the desk browser, never parsed as posts.
+pub fn is_pro_deck_url(url: &str) -> bool {
+    let lower = url.trim().to_lowercase();
+    lower.starts_with("https://pro.x.com") || lower.starts_with("http://pro.x.com")
 }
 
 fn default_focus() -> String {
@@ -753,7 +877,9 @@ fn default_daily_at() -> String {
 }
 
 fn default_take_provider() -> String {
-    "hermes".into()
+    // Must stay a provider the picker actually offers, so a fresh install
+    // never silently routes through a retired one.
+    "cmcd".into()
 }
 
 fn default_custom_key_env() -> String {
@@ -775,7 +901,7 @@ fn default_frame_height() -> u32 {
 impl Default for DeskSettings {
     fn default() -> Self {
         Self {
-            reply_as: "@YourHandle".into(),
+            reply_as: String::new(),
             focus: default_focus(),
             auto: false,
             every_minutes: default_every(),
@@ -793,8 +919,19 @@ impl Default for DeskSettings {
             expanded_width: default_expanded_width(),
             frame_height: default_frame_height(),
             subject_id: String::new(),
+            pro_deck_url: String::new(),
+            mcp_url: default_mcp_url(),
+            mcp_token_env: default_mcp_token_env(),
         }
     }
+}
+
+fn default_mcp_url() -> String {
+    "https://api.manicule.com/mcp".into()
+}
+
+fn default_mcp_token_env() -> String {
+    "MANICULE_TOKEN".into()
 }
 
 pub fn parse_hhmm(value: &str) -> Option<(u32, u32)> {
@@ -1000,18 +1137,14 @@ pub fn column_from_outcome(outcome: &RunOutcome, cached: Option<&StoredReport>) 
         OutcomeKind::Empty => ColumnView {
             phase: Phase::Empty,
             banner: empty_banner(&outcome.message, cached),
-            posts: cached
-                .map(|report| report.posts.clone())
-                .unwrap_or_default(),
+            posts: cached.map_or(Vec::new(), |report| report.posts.clone()),
             posts_cached: cached.is_some(),
             query: outcome.query.clone(),
         },
         OutcomeKind::Error => ColumnView {
             phase: Phase::Error,
             banner: error_banner(&outcome.message, cached),
-            posts: cached
-                .map(|report| report.posts.clone())
-                .unwrap_or_default(),
+            posts: cached.map_or(Vec::new(), |report| report.posts.clone()),
             posts_cached: cached.is_some(),
             query: outcome.query.clone(),
         },
@@ -1064,19 +1197,33 @@ pub fn column_count_for_width(width: f32) -> usize {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
+    Ignition,
     Columns,
+    PostStudio,
     History,
     Replies,
     Draft,
+    ContentMap,
+    Vault,
+    Playbook,
+    Operator,
+    Scanner,
     Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
+    Ignition,
     Columns,
+    PostStudio,
     History,
     Replies,
     Draft,
+    ContentMap,
+    Vault,
+    Playbook,
+    Operator,
+    Scanner,
     Settings,
 }
 
@@ -1089,10 +1236,17 @@ pub fn nav_click_reaches(click_y: f32, nav_top: f32, nav_bottom: f32, popout_top
 
 pub fn surface_after_nav(_current: Surface, nav: Nav) -> Surface {
     match nav {
+        Nav::Ignition => Surface::Ignition,
         Nav::Columns => Surface::Columns,
+        Nav::PostStudio => Surface::PostStudio,
         Nav::History => Surface::History,
         Nav::Replies => Surface::Replies,
         Nav::Draft => Surface::Draft,
+        Nav::ContentMap => Surface::ContentMap,
+        Nav::Vault => Surface::Vault,
+        Nav::Playbook => Surface::Playbook,
+        Nav::Operator => Surface::Operator,
+        Nav::Scanner => Surface::Scanner,
         Nav::Settings => Surface::Settings,
     }
 }
@@ -1131,290 +1285,5 @@ pub fn preserved_timestamp(post: &SourcePost) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn post(id: &str, author: &str, text: &str, url: &str) -> SourcePost {
-        SourcePost::from_value(&json!({
-            "id": id,
-            "author": author,
-            "text": text,
-            "created_at": "Wed Nov 11 16:00:00 +0000 2026",
-            "likes": 4,
-            "url": url
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn focus_stays_in_a_long_query() {
-        let desc = "legal news ".repeat(40);
-        let query = search_query(&desc, "AI");
-        assert!(query.chars().count() <= QUERY_LIMIT);
-        assert!(query.to_lowercase().ends_with(" ai") || query.ends_with("AI"));
-        assert!(query.contains("legal"));
-    }
-
-    #[test]
-    fn focus_is_not_duplicated_when_already_present() {
-        let query = search_query("AI news and discussion", "AI");
-        assert_eq!(query, "AI news and discussion");
-    }
-
-    #[test]
-    fn contract_example_keeps_law_and_focus() {
-        let query = search_query(Topic::law().desc.as_str(), "AI");
-        assert!(query.contains("legal news"));
-        assert!(query.ends_with("AI"));
-    }
-
-    #[test]
-    fn status_link_variants_keep_the_id_and_time() {
-        let variants = [
-            "https://twitter.com/Ada/status/99",
-            "https://www.twitter.com/Ada/status/99/",
-            "http://mobile.twitter.com/Ada/status/99?s=20",
-            "https://x.com/Ada/status/99/photo/1",
-            "https://x.com/i/web/status/99",
-            "https://x.com/i/status/99",
-            "HTTPS://Mobile.X.com/Ada/status/99",
-        ];
-        for raw in variants {
-            let link = normalize_status_link(raw, "", "").unwrap();
-            assert_eq!(link.id, "99", "{raw}");
-            assert!(link.canonical.starts_with("https://x.com/"), "{raw}");
-            assert!(link.canonical.contains("/status/99"), "{raw}");
-        }
-        let post = SourcePost::from_value(&json!({
-            "id": "99",
-            "author": "@Ada",
-            "text": "timestamp stays",
-            "created_at": "Wed Nov 11 16:00:00 +0000 2026",
-            "url": "https://twitter.com/Ada/status/99?s=20"
-        }))
-        .unwrap();
-        assert_eq!(
-            preserved_timestamp(&post),
-            Some("Wed Nov 11 16:00:00 +0000 2026")
-        );
-        assert_eq!(post.source_url, "https://twitter.com/Ada/status/99?s=20");
-        assert_eq!(post.author, "Ada");
-        assert!(parse_created_at(post.created_at.as_deref().unwrap()).is_some());
-    }
-
-    #[test]
-    fn non_status_domains_are_dropped() {
-        assert!(
-            SourcePost::from_value(&json!({
-                "id": "1",
-                "author": "a",
-                "text": "nope",
-                "url": "https://example.com/status/1"
-            }))
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn filter_matches_author_text_and_leaves_history_untouched() {
-        let posts = vec![
-            post("1", "alice", "court ruling", "https://x.com/alice/status/1"),
-            post("2", "bob", "markets", "https://x.com/bob/status/2"),
-        ];
-        let original = posts.clone();
-        let hit = filter_posts(&posts, "Court");
-        assert_eq!(hit.len(), 1);
-        assert_eq!(hit[0].id, "1");
-        assert_eq!(posts, original);
-        assert_eq!(filter_posts(&posts, "   ").len(), 2);
-    }
-
-    #[test]
-    fn empty_and_error_do_not_write_and_are_not_fresh() {
-        let topic = Topic::law();
-        let empty = outcome_from_posts(&topic, "AI", Vec::new());
-        assert_eq!(empty.kind, OutcomeKind::Empty);
-        assert!(!empty.kind.writes_report());
-        let error = outcome_error(&topic, "AI", "bridge down");
-        assert_eq!(error.kind, OutcomeKind::Error);
-        assert!(!error.kind.writes_report());
-        let fresh = outcome_from_posts(
-            &topic,
-            "AI",
-            vec![post(
-                "1",
-                "alice",
-                "courts and AI",
-                "https://x.com/alice/status/1",
-            )],
-        );
-        assert!(fresh.kind.writes_report());
-        assert!(fresh.markdown.contains("https://x.com/alice/status/1"));
-        assert!(fresh.markdown.contains("focused on AI"));
-        assert!(!fresh.markdown.contains("Fixture"));
-    }
-
-    #[test]
-    fn cached_cards_stay_cached_under_an_error() {
-        let cached = StoredReport {
-            file: "law-1.json".into(),
-            topic_id: "law".into(),
-            fetched_at_unix: 1,
-            query: "legal".into(),
-            focus: "AI".into(),
-            markdown: "old".into(),
-            posts: vec![post("9", "old", "saved", "https://x.com/old/status/9")],
-        };
-        let view = column_from_cache(Some(&cached));
-        assert_eq!(view.phase, Phase::Cached);
-        assert!(view.posts_cached);
-        let failed = outcome_error(&Topic::law(), "AI", "OpenCLI timed out");
-        let shown = column_from_outcome(&failed, Some(&cached));
-        assert_eq!(shown.phase, Phase::Error);
-        assert!(shown.posts_cached);
-        assert_eq!(shown.posts[0].id, "9");
-        assert!(shown.banner.contains("not a new run"));
-        let loaded_again = column_from_cache(Some(&cached));
-        assert_ne!(loaded_again.phase, Phase::Fresh);
-    }
-
-    #[test]
-    fn diff_marks_new_rising_and_fading() {
-        let previous = vec![
-            "https://x.com/a/status/1".into(),
-            "https://x.com/b/status/2".into(),
-        ];
-        let current = vec![
-            "https://x.com/b/status/2".into(),
-            "https://x.com/c/status/3".into(),
-        ];
-        let tags = diff_urls(&previous, &current);
-        assert!(tags.contains(&("https://x.com/c/status/3".into(), ChangeTag::New)));
-        assert!(tags.contains(&("https://x.com/b/status/2".into(), ChangeTag::Rising)));
-        assert!(tags.contains(&("https://x.com/a/status/1".into(), ChangeTag::Fading)));
-    }
-
-    #[test]
-    fn layout_prefers_ultrawide_and_falls_back() {
-        assert_eq!(column_count_for_width(3440.0), 4);
-        assert_eq!(column_count_for_width(1920.0), 3);
-        assert_eq!(column_count_for_width(1600.0), 2);
-        assert_eq!(column_count_for_width(800.0), 1);
-        assert_eq!(shift_index(3, 1, -1), Some(0));
-        assert_eq!(shift_index(3, 0, -1), None);
-        assert_eq!(shift_index(3, 2, 1), None);
-        assert_eq!(shift_index(12, 2, 1), Some(3));
-    }
-
-    #[test]
-    fn navigation_reaches_each_surface() {
-        assert_eq!(
-            surface_after_nav(Surface::Columns, Nav::History),
-            Surface::History
-        );
-        assert_eq!(
-            surface_after_nav(Surface::History, Nav::Replies),
-            Surface::Replies
-        );
-        assert_eq!(
-            surface_after_nav(Surface::Replies, Nav::Draft),
-            Surface::Draft
-        );
-        assert_eq!(
-            surface_after_nav(Surface::Draft, Nav::Settings),
-            Surface::Settings
-        );
-        assert_eq!(
-            surface_after_nav(Surface::Settings, Nav::Columns),
-            Surface::Columns
-        );
-        assert!(nav_click_reaches(100.0, 80.0, 120.0, 120.0));
-        assert!(!nav_click_reaches(100.0, 80.0, 120.0, 88.0));
-        assert_eq!(
-            surface_after_nav(Surface::Columns, Nav::Settings),
-            Surface::Settings
-        );
-        assert_eq!(
-            surface_after_nav(Surface::Columns, Nav::Draft),
-            Surface::Draft
-        );
-    }
-
-    #[test]
-    fn loading_empty_and_fresh_phases_are_distinct() {
-        let loading = column_loading("legal AI");
-        assert_eq!(loading.phase, Phase::Loading);
-        let empty = column_from_outcome(&outcome_from_posts(&Topic::ai(), "", Vec::new()), None);
-        assert_eq!(empty.phase, Phase::Empty);
-        assert!(!empty.posts_cached);
-        let fresh = column_from_outcome(
-            &outcome_from_posts(
-                &Topic::ai(),
-                "",
-                vec![post("3", "ada", "models", "https://x.com/ada/status/3")],
-            ),
-            None,
-        );
-        assert_eq!(fresh.phase, Phase::Fresh);
-        assert_eq!(fresh.posts[0].url, "https://x.com/ada/status/3");
-    }
-
-    #[test]
-    fn chicago_daily_window() {
-        let morning = utc_unix(2026, 11, 11, 12, 0, 0);
-        let (date, hour, minute) = chicago_stamp(morning);
-        assert_eq!(date, "2026-11-11");
-        assert_eq!((hour, minute), (6, 0));
-        let mut settings = DeskSettings::default();
-        settings.daily_at = "06:00".into();
-        settings.daily_done = None;
-        assert!(daily_due(morning, &settings));
-        settings.daily_done = Some("2026-11-11".into());
-        assert!(!daily_due(morning, &settings));
-        settings.daily_done = None;
-        assert!(!daily_due(utc_unix(2026, 11, 11, 14, 0, 0), &settings));
-        settings.daily = false;
-        assert!(!daily_due(morning, &settings));
-        let summer = utc_unix(2026, 7, 15, 17, 0, 0);
-        assert_eq!(chicago_stamp(summer).1, 12);
-    }
-
-    #[test]
-    fn visible_name_is_termy_xl_and_not_the_main_app() {
-        assert_eq!(VISIBLE_NAME, "Termy XL");
-        assert!(VISIBLE_NAME.contains("XL"));
-        assert_ne!(VISIBLE_NAME, "Termy");
-        assert_ne!(VISIBLE_NAME, "Termy X");
-    }
-
-    #[test]
-    fn draft_text_is_local_and_dry_run_args_are_not_a_send() {
-        let text = draft_text_from_title("### Court filing moves");
-        assert!(text.starts_with("Worth watching:"));
-        let args = reply_dry_run_args("https://x.com/a/status/1", &text);
-        assert_eq!(args[0], "twitter");
-        assert_eq!(args[1], "reply");
-        assert!(args.iter().any(|arg| arg == "--window"));
-        assert!(!args.iter().any(|arg| arg == "x.exe" || arg == "x"));
-    }
-
-    #[test]
-    fn settings_ignore_shape_still_round_trips_without_a_model_field() {
-        let raw = r#"{"replyAs":"unused","focus":"AI","daily":true,"dailyAt":"06:00","model":"grok-4.7"}"#;
-        let settings: DeskSettings = serde_json::from_str(
-            &serde_json::json!({
-                "focus": "AI",
-                "daily": true,
-                "daily_at": "06:00"
-            })
-            .to_string(),
-        )
-        .unwrap();
-        assert_eq!(settings.focus, "AI");
-        let stored = serde_json::to_string(&settings).unwrap();
-        assert!(!stored.contains("grok"));
-        assert!(!stored.contains("xai"));
-        let _ = raw;
-    }
-}
+#[path = "domain_tests.rs"]
+mod tests;

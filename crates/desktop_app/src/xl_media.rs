@@ -1,4 +1,4 @@
-//! Card pictures for Termy XL. Downloads and decode stay off the UI thread.
+//! Card pictures for Ignition. Downloads and decode stay off the UI thread.
 //! Photos use the same in-app viewer decision as Termy X. Video and GIF
 //! playback goes through the same VLC engine.
 
@@ -277,8 +277,7 @@ impl TrendsDesk {
                 .media
                 .pending
                 .as_ref()
-                .map(|pending| pending.tries)
-                .unwrap_or(0);
+                .map_or(0, |pending| pending.tries);
             if let Some(pending) = self.media.pending.as_mut() {
                 pending.tries = pending.tries.saturating_add(1);
             }

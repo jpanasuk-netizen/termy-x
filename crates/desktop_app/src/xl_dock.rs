@@ -1,8 +1,8 @@
-//! Slim Termy XL dock. Expanding changes width only, so the left edge stays.
+﻿//! Slim Ignition dock. Expanding changes width only, so the left edge stays.
 
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb, size,
+    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    Window, div, px, rgb,
 };
 
 use crate::trends_desk::TrendsDesk;
@@ -81,10 +81,10 @@ impl TrendsDesk {
             return;
         }
         self.close_hooked = true;
-        let entity = cx.entity().clone();
+        let entity = cx.entity();
         window.on_window_should_close(cx, move |window, cx| {
             termy_x::trends_desk::note_exit_reason("window close requested");
-            let _ = entity.update(cx, |desk, _| {
+            entity.update(cx, |desk, _| {
                 termy_x::trends_desk::append_desk_log(
                     &desk.data_root,
                     &termy_x::trends_desk::exit_log_line(
@@ -101,12 +101,24 @@ impl TrendsDesk {
                 }
                 desk.write_frame();
                 termy_x::trends_desk::halt_takes();
+                if let Some(mut chrome) = desk.desk_chrome.take() {
+                    crate::xl_chrome::kill_desk_chrome(&mut chrome);
+                }
                 let mut session = termy_x::trends_desk::DeskSession::running(None);
                 session.shutdown(&mut []);
             });
             let _ = termy_x::trends_desk::quit_dialog_for_agents(0);
             true
         });
+    }
+}
+
+impl Drop for TrendsDesk {
+    fn drop(&mut self) {
+        // Closing the app kills what it started: only our desk Chrome.
+        if let Some(mut chrome) = self.desk_chrome.take() {
+            crate::xl_chrome::kill_desk_chrome(&mut chrome);
+        }
     }
 }
 

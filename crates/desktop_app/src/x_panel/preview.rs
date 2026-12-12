@@ -292,7 +292,7 @@ pub(crate) fn derive_frame(url: &str) -> Result<image::RgbaImage, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        return capture_first_frame_muted(url);
+        capture_first_frame_muted(url)
     }
     #[cfg(not(target_os = "windows"))]
     {

@@ -1,18 +1,18 @@
-//! Gold take cards for a Termy XL subject page.
+//! Gold take cards for a Ignition subject page.
 
 use gpui_kit::{
     AppContext, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, div, hsla, px, rgb,
 };
 
-use crate::trends_desk::{ColumnUi, TrendsDesk, button};
+use crate::trends_desk::{TrendsDesk, button};
 use termy_x::trends_desk::{ChangeTag, ReplyPhase, card_from_post, scroll_by, wrap_token};
 
 impl TrendsDesk {
     pub(crate) fn tweet_card(
         &self,
         post: &termy_x::trends_desk::SourcePost,
-        column: &ColumnUi,
+        tags: &[(String, ChangeTag)],
         width: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
@@ -22,8 +22,7 @@ impl TrendsDesk {
             .get(&card.id)
             .cloned()
             .unwrap_or(ReplyPhase::Idle);
-        let tag = column
-            .tags
+        let tag = tags
             .iter()
             .find(|(url, _)| url == &card.url)
             .map(|(_, tag)| match tag {
@@ -33,17 +32,16 @@ impl TrendsDesk {
             });
         let url = card.url.clone();
         let like_url = url.clone();
-        let repost_url = url.clone();
+        let repost_url = url;
         let id = card.id.clone();
         let open_id = id.clone();
         let quote_id = id.clone();
         let take_id = id.clone();
         let edit_id = id.clone();
         let send_id = id.clone();
-        let created = card
-            .created_at
-            .as_deref()
-            .map(|raw| {
+        let created = card.created_at.as_deref().map_or_else(
+            || "time not provided".into(),
+            |raw| {
                 termy_x::trends_desk::format_post_time(
                     raw,
                     crate::trends_desk::TrendsDesk::now_unix(),
@@ -51,8 +49,8 @@ impl TrendsDesk {
                         crate::trends_desk::TrendsDesk::now_unix(),
                     ),
                 )
-            })
-            .unwrap_or_else(|| "time not provided".into());
+            },
+        );
         let shown = self.takes.get(&card.id);
         let full_note = shown
             .filter(|take| take.source == "offline" && !take.note.is_empty())
@@ -132,19 +130,16 @@ impl TrendsDesk {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener({
-                let take_key = take_key.clone();
-                move |this, event: &gpui_kit::ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(
+                cx.listener(move |this, event: &gpui_kit::ScrollWheelEvent, _, cx| {
                     let delta = f32::from(event.delta.pixel_delta(px(16.0)).y);
                     let handle = this.scroll_handles.get(&take_key).cloned();
                     let max = handle
                         .as_ref()
-                        .map(|item| f32::from(item.max_offset().y))
-                        .unwrap_or(400.0);
+                        .map_or(400.0, |item| f32::from(item.max_offset().y));
                     let at = handle
                         .as_ref()
-                        .map(|item| f32::from(item.offset().y))
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |item| f32::from(item.offset().y));
                     scroll_by(
                         &mut this.scroll_offsets,
                         &take_key,
@@ -155,8 +150,8 @@ impl TrendsDesk {
                     if !at_limit {
                         cx.stop_propagation();
                     }
-                }
-            }))
+                }),
+            )
             .child(
                 div()
                     .text_size(px(14.0))
@@ -182,6 +177,12 @@ impl TrendsDesk {
                         })
                         .into()
                     })
+            }))
+            .children(post.reposted_by.clone().map(|by| {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xc7c7cc))
+                    .child(format!("↻ Reposted by @{}", wrap_token(&by)))
             }))
             .child({
                 let profile_id = id.clone();
@@ -249,14 +250,20 @@ impl TrendsDesk {
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(0xc7c7cc))
-                            .child(format!("Quote · @{}", wrap_token(&quoted.author))),
+                            .child(wrap_token(&quoted.header())),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .whitespace_normal()
-                            .child(wrap_token(&quoted.text)),
-                    );
+                            .child(wrap_token(&quoted.body())),
+                    )
+                    .children((!quoted.url.is_empty()).then(|| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0x7af6ff))
+                            .child(wrap_token(&quoted.url))
+                    }));
                 if !quoted.media.is_empty() {
                     quote =
                         quote.child(self.media_block(&quoted.media, (width - 36.0).max(80.0), cx));
@@ -276,6 +283,13 @@ impl TrendsDesk {
                     .text_color(rgb(0xffd60a))
                     .child(heat)
             }))
+            .children(self.opportunity_for(post).map(|opp| {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(0x7af6ff))
+                    .child(opp)
+            }))
+            .children(self.vault_badge(post, cx))
             .children((!status.is_empty()).then(|| div().text_size(px(12.0)).child(status)))
             .child(
                 div()
@@ -304,8 +318,8 @@ impl TrendsDesk {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(button(
-                        SharedString::from(format!("desk-open-{id}")),
-                        "Open",
+                        SharedString::from(format!("desk-thread-{id}")),
+                        "Thread",
                         false,
                         cx.listener(move |this, _, _, cx| {
                             this.show_thread(&open_id);
@@ -345,7 +359,7 @@ impl TrendsDesk {
                         false,
                         cx.listener(move |this, _, window, cx| {
                             this.focus_root_after_click(window, cx);
-                            this.draft_take_for(edit_id.clone(), cx);
+                            this.open_inline_or_empty(edit_id.clone(), cx);
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -448,7 +462,7 @@ impl TrendsDesk {
                         false,
                         cx.listener(move |this, _, window, cx| {
                             this.focus_root_after_click(window, cx);
-                            this.draft_take_for(send_id.clone(), cx);
+                            this.open_inline_or_empty(send_id.clone(), cx);
                             cx.stop_propagation();
                             cx.notify();
                         }),

@@ -1,4 +1,4 @@
-//! Termy XL agent launcher.
+//! Ignition agent launcher.
 //!
 //! Grok, Hermes, Agy, and Muse draft replies. Hermes on Windows talks to the
 //! local gateway. Nothing in this module posts.
@@ -16,7 +16,7 @@ pub const VYCE_LABEL: &str = "Vyce · glm-5.3-flash";
 pub const HERMES_VYCE_LABEL: &str = "Hermes · Vyce glm-5.3-flash";
 pub const VYCE_DIRECT_BASE: &str = "https://vyceai.com/v1";
 
-/// Command line used when Termy XL's x.toml does not set one.
+/// Command line used when Ignition's x.toml does not set one.
 /// Hermes is the Windows-native CLI, not `wsl.exe`.
 pub fn default_command(agent: Agent) -> &'static str {
     match agent {
@@ -253,26 +253,47 @@ pub fn remove_agents_key(text: &str, key: &str) -> String {
 pub fn tone_instruction(tone: &str) -> &'static str {
     match tone.trim().to_ascii_lowercase().as_str() {
         "funny" => {
-            "Funny means it lands as a joke. The first reply should make a person laugh, not just sound clever."
+            "Funny must actually be funny about THIS post: a specific punchline, an absurd or ironic angle, observational comedy, an unexpected twist, or dry wit in a casual human voice. No generic lol filler and no puns just for the pun. Under 280 characters. Funny stays available on any topic."
         }
         "spicy" | "savage" => {
-            "Savage means the contrarian reply has a real bite. Be bold, not cruel, and stay specific to this post."
+            "Spicy takes the contrarian side of the actual tension in this post. Be bold, not cruel, and stay specific."
         }
         "data" | "smart" => {
-            "Smart means the add-on carries a concrete fact or angle that is actually in the post."
+            "Smart adds a non-obvious insight or a concrete fact or data angle that is actually in the post, not vague commentary."
         }
         "supportive" => "Supportive means warm and specific. No generic praise and no 'so true'.",
         "hype" => "Hype means energetic, still tied to a detail in the post, not empty excitement.",
         "contrarian" => "Lead with the disagreement. Make the objection specific to this post.",
+        "question" | "ask" => super::growth::QUESTION_TONE,
         _ => "Match the named tone in word choice and attitude, using details from the post.",
     }
 }
 
 pub fn reply_prompt(author: &str, tweet: &str, tone: &str) -> String {
-    format!(
-        "Tone: {tone}\n{}\nAuthor: @{author}\nPost:\n{tweet}\n\nWrite exactly 3 replies a person would post on X. They must differ in approach and voice:\n(a) a sharp witty or funny one-liner that is actually funny\n(b) a smart add-on with a concrete fact or angle drawn from the tweet itself\n(c) a bold contrarian or spicy take\nEach one under 280 characters. Casual human voice. Do not start with Agree, Question:, or Contrarian:. Use specifics from the post. No generic filler, no hashtags, no emoji spam. Separate them with a line containing only ---. Output only the 3 replies.",
-        tone_instruction(tone)
-    )
+    let mut prompt = format!(
+        "Tone: {tone}\n{}\nAuthor: @{author}\nPost:\n{tweet}\n\nWrite exactly 3 genuinely different X replies in the requested {tone} tone using distinct angles:\n(a) punchy immediate reaction or sharp contrarian tension on line 1 (<= 12 words first line)\n(b) concrete detail, missed edge case, or workflow mechanism tied directly to the post\n(c) crisp peer angle or focused follow-up question that makes @{author} want to reply back\nEach one under 280 characters. Casual human voice. Do not start with Agree, Question:, or Contrarian:. Use specifics from the post. No generic filler, no hashtags, no emoji spam. Separate them with a line containing only ---. Output only the 3 replies.",
+        tone_instruction(tone),
+    );
+    prompt.push('\n');
+    prompt.push_str(super::growth::GOLDEN_REPLY_RULES);
+    if let Some(briefing) = super::take_steer::active_analysis_block() {
+        prompt.push('\n');
+        prompt.push_str(&briefing);
+    }
+    if let Some(hook) = super::viral_hooks::active_take_hook() {
+        prompt.push('\n');
+        prompt.push_str(&super::viral_hooks::reply_hook_hint(hook));
+    }
+    if let Some(fmt) = super::formats::active_take_format() {
+        prompt.push('\n');
+        prompt.push_str(&super::formats::reply_format_hint(fmt));
+    }
+    let reply_ctx = super::viral_formats::active_reply_context()
+        .unwrap_or_else(|| super::viral_formats::reply_rules_block(tone, None, 0, 0, false));
+    prompt.push('\n');
+    prompt.push_str(&reply_ctx);
+    prompt.push_str("\nNever invent personal metrics or fake stories.");
+    prompt
 }
 
 /// Word overlap. Above this, two replies are the same joke in different clothes.
@@ -517,7 +538,7 @@ fn model_ids(body: &str) -> Vec<String> {
     value
         .pointer("/data")
         .and_then(|item| item.as_array())
-        .map(|rows| {
+        .map_or_else(Vec::new, |rows| {
             rows.iter()
                 .filter_map(|row| row.get("id").and_then(|id| id.as_str()))
                 .map(str::trim)
@@ -525,7 +546,6 @@ fn model_ids(body: &str) -> Vec<String> {
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub fn hermes_health_request(base: &str) -> HttpRequest {
@@ -774,7 +794,7 @@ fn read_user_env_raw(name: &str) -> Option<String> {
             .args(["query", r"HKCU\Environment", "/v", name])
             .output()
             .ok()?;
-        return Some(String::from_utf8_lossy(&output.stdout).to_string());
+        Some(String::from_utf8_lossy(&output.stdout).to_string())
     }
     #[cfg(not(windows))]
     {
@@ -828,7 +848,7 @@ fn chat_or_provider_error(body: &str, secret: &str) -> Result<String, String> {
 pub fn plan_hermes_draft(auth: &HermesAuth, prompt: &str) -> Result<HttpRequest, String> {
     if auth.key.trim().is_empty() {
         return Err(
-            "Hermes key is missing. Save it in Termy XL settings or set API_SERVER_KEY in the Hermes .env."
+            "Hermes key is missing. Save it in Ignition settings or set API_SERVER_KEY in the Hermes .env."
                 .into(),
         );
     }
@@ -1103,8 +1123,9 @@ impl AgentPane {
             .rev()
             .map(str::trim)
             .find(|line| line.starts_with('>'))
-            .map(|line| line.trim_start_matches('>').trim().to_string())
-            .unwrap_or_default()
+            .map_or(String::new(), |line| {
+                line.trim_start_matches('>').trim().to_string()
+            })
     }
 }
 
@@ -1334,8 +1355,11 @@ mod tests {
         let tweet =
             "The appeals court spent the morning asking whether a model can sign a legal opinion.";
         let funny = reply_prompt("ada", tweet, "Funny");
-        assert!(funny.contains("lands as a joke"));
-        assert!(reply_prompt("ada", tweet, "Spicy").contains("bite"));
+        assert!(funny.contains("punchline"));
+        assert!(funny.contains("dry wit"));
+        assert!(!funny.to_ascii_lowercase().contains("skip"));
+        assert!(!funny.to_ascii_lowercase().contains("tragedy"));
+        assert!(reply_prompt("ada", tweet, "Spicy").contains("contrarian side"));
         assert!(reply_prompt("ada", tweet, "Smart").contains("concrete fact"));
         let stub = "The model asked for a pen and the clerk asked for a bar number.\n---\nThe transcript shows the panel kept returning to who is responsible when the cited case does not exist.\n---\nA model signing an opinion is not efficiency. It is a clerk with no malpractice insurance.";
         let (lines, note) = variants_from_draft(tweet, Ok(stub.into()));

@@ -1,4 +1,4 @@
-//! One Termy XL process. A second launch focuses the window that is already open.
+﻿//! One Ignition process. A second launch focuses the window that is already open.
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;

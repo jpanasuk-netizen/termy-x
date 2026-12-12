@@ -581,17 +581,14 @@ fn paint_editor(
         .then(|| termy_x::draft_edit::MaskMap::new(&snap.text));
     let display_text = mask
         .as_ref()
-        .map(termy_x::draft_edit::MaskMap::display)
-        .unwrap_or_else(|| snap.text.clone());
+        .map_or_else(|| snap.text.clone(), termy_x::draft_edit::MaskMap::display);
     let real_at = |display_offset: usize| {
         mask.as_ref()
-            .map(|map| map.display_to_real(display_offset))
-            .unwrap_or(display_offset)
+            .map_or(display_offset, |map| map.display_to_real(display_offset))
     };
     let display_at = |real_offset: usize| {
         mask.as_ref()
-            .map(|map| map.real_to_display(real_offset))
-            .unwrap_or(real_offset)
+            .map_or(real_offset, |map| map.real_to_display(real_offset))
     };
     let text_color = hex_hsla(0xf8fbff, 1.0);
     let entity_color = hex_hsla(0x1d9bf0, 1.0);

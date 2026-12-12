@@ -82,6 +82,9 @@ pub fn draft_post_label(url: &str) -> String {
 }
 
 pub fn draft_reply_label(url: &str, author: &str) -> String {
+    if url.trim().is_empty() && author.trim().is_empty() {
+        return "Publish post".into();
+    }
     let author = author.trim().trim_start_matches('@');
     let named = !author.is_empty()
         && author != "i"
@@ -99,13 +102,39 @@ pub fn draft_reply_label(url: &str, author: &str) -> String {
     }
 }
 
-/// Tweet plus a short instruction. CLI takes stay near 400 characters.
+/// Tweet, tone guidance, and any bound post briefing. Stored in a prompt file.
+pub const CLI_TAKE_PROMPT_MAX: usize = 2000;
+
 pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
     let author = author.trim().trim_start_matches('@');
-    let head = format!(
-        "Tone {tone}. One X reply under 280 characters. Reply text only. No tools. @{author}: "
+    let guide = super::take_steer::flatten_one_line(super::agents::tone_instruction(tone));
+    let briefing = super::take_steer::active_analysis_block().map_or_else(
+        || " ".into(),
+        |block| format!(" {} ", super::take_steer::flatten_one_line(&block)),
     );
-    let room = 400usize.saturating_sub(head.chars().count());
+    let hook = super::viral_hooks::active_take_hook().map_or_else(
+        || " ".into(),
+        |hook| {
+            format!(
+                " {} ",
+                super::take_steer::flatten_one_line(&super::viral_hooks::reply_hook_hint(hook))
+            )
+        },
+    );
+    let fmt_hint = super::formats::active_take_format().map_or_else(String::new, |fmt| {
+        format!(
+            " {} ",
+            super::take_steer::flatten_one_line(&super::formats::reply_format_hint(fmt))
+        )
+    });
+    let window_ctx = super::viral_formats::active_reply_context()
+        .unwrap_or_else(|| super::viral_formats::reply_rules_block(tone, None, 0, 0, false));
+    let head = format!(
+        "Tone {tone}. {guide} {}{briefing}{hook}{fmt_hint}{} One X reply under 280 characters. Reply text only. No tools. @{author}: ",
+        super::growth::GOLDEN_REPLY_RULES,
+        super::take_steer::flatten_one_line(&window_ctx),
+    );
+    let room = CLI_TAKE_PROMPT_MAX.saturating_sub(head.chars().count());
     let tweet: String = tweet
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -117,7 +146,7 @@ pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
 }
 
 pub fn next_providers(chosen: TakeProvider) -> Vec<TakeProvider> {
-    [TakeProvider::Hermes, TakeProvider::Muse]
+    [TakeProvider::Agy, TakeProvider::Muse]
         .into_iter()
         .filter(|provider| *provider != chosen)
         .collect()
@@ -170,8 +199,12 @@ mod tests {
             cli_take_prompt("ada", &"word ".repeat(200), "Funny")
                 .chars()
                 .count()
-                <= 400
+                <= CLI_TAKE_PROMPT_MAX
         );
+        let funny = cli_take_prompt("ada", "courts posted a draft", "Funny");
+        assert!(funny.contains("punchline"));
+        assert!(funny.contains("courts posted a draft"));
+        assert!(!funny.contains('\n'));
         assert!(cli_take_prompt("ada", "courts posted a draft", "Spicy").contains("courts"));
         assert_eq!(
             failure_banner("grok", "grok timed out after 5 minutes"),
@@ -185,14 +218,17 @@ mod tests {
             draft_reply_label("https://x.com/i/status/9", "jeremy"),
             "Post reply → @jeremy"
         );
+        assert_eq!(draft_reply_label("", ""), "Publish post");
+        let _hg = super::super::viral_hooks::bind_take_hook(Some(1));
+        let prompted = cli_take_prompt("ada", "test claim", "Smart");
+        assert!(prompted.contains("Borrow the angle"));
+        assert!(prompted.contains("inventing personal backstories or numbers"));
+        assert!(!prompted.contains("[starting number]"));
         assert_eq!(
             next_providers(TakeProvider::Grok),
-            vec![TakeProvider::Hermes, TakeProvider::Muse]
+            vec![TakeProvider::Agy, TakeProvider::Muse]
         );
-        assert_eq!(
-            next_providers(TakeProvider::Hermes),
-            vec![TakeProvider::Muse]
-        );
+        assert_eq!(next_providers(TakeProvider::Agy), vec![TakeProvider::Muse]);
         assert!(!super::super::domain::DeskSettings::default().auto_fallback);
     }
 }

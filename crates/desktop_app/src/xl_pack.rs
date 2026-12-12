@@ -1,4 +1,4 @@
-//! Heat, filters, hit list, receipts, palette, and keys for Termy XL.
+//! Heat, filters, hit list, receipts, palette, and keys for Ignition.
 //!
 //! Keys never send. Refresh only starts a search.
 
@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AppContext, ClipboardItem, Context, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, Styled, Window, div, px, rgb,
 };
 
 use crate::trends_desk::{ColumnUi, TrendsDesk, button, page_button};
@@ -16,6 +16,44 @@ use termy_x::trends_desk::{
     replied_badge, save_pack,
 };
 
+/// Card ids and post URLs that are "done": already replied ("gold"), or
+/// already handled with a confirmed non-empty take. Failed receipts or
+/// empty/failed takes never hide posts from Reply Feed.
+pub(crate) fn done_ids_urls(
+    pack: &termy_x::trends_desk::PackFile,
+    takes: &std::collections::HashMap<String, termy_x::trends_desk::TakeDraft>,
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
+    let mut ids = std::collections::HashSet::new();
+    let mut urls = std::collections::HashSet::new();
+    for mark in &pack.receipts {
+        if mark.status == "confirmed" {
+            ids.insert(mark.card_id.clone());
+            if !mark.url.trim().is_empty() {
+                urls.insert(mark.url.clone());
+            }
+        }
+    }
+    for (id, take) in takes {
+        if take.source != "pending" && !take.text.trim().is_empty() {
+            ids.insert(id.clone());
+        }
+    }
+    for (id, take) in &pack.current_takes {
+        if !take.text.trim().is_empty() {
+            ids.insert(id.clone());
+        }
+    }
+    for (id, hist) in &pack.takes {
+        if hist.iter().any(|t| !t.text.trim().is_empty()) {
+            ids.insert(id.clone());
+        }
+    }
+    (ids, urls)
+}
+
 impl TrendsDesk {
     pub(crate) fn load_pack_file(&self) -> PackFile {
         load_pack(&self.data_root)
@@ -24,21 +62,70 @@ impl TrendsDesk {
     pub(crate) fn save_pack_file(&self) {
         if self.writable {
             let _ = save_pack(&self.data_root, &self.pack);
+            termy_x::trends_desk::db::sync_replied(&self.data_root, &self.pack.receipts);
         }
+    }
+
+    /// Move done cards out of a column into History, so a Refresh shows fresh
+    /// content to reply to. "Done" = already confirmed ("gold"), or already
+    /// handled with a non-empty take. Called before start_run.
+    pub(crate) fn archive_replied_cards(&mut self, topic_id: &str) {
+        let (done_ids, done_urls) = done_ids_urls(&self.pack, &self.takes);
+        let focus = self.settings.focus.clone();
+        let mut done = Vec::new();
+        let mut query = String::new();
+        if let Some(column) = self
+            .columns
+            .iter_mut()
+            .find(|column| column.topic.id == topic_id)
+        {
+            let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut column.view.posts)
+                .into_iter()
+                .partition(|post| done_ids.contains(&post.id) || done_urls.contains(&post.url));
+            column.view.posts = kept;
+            done = moved;
+            query = column.topic.desc.clone();
+        }
+        if done.is_empty() {
+            return;
+        }
+        let now = termy_x::time::unix_now();
+        for post in &done {
+            termy_x::trends_desk::db::save_archived(&self.data_root, topic_id, post, now);
+        }
+        self.history.insert(
+            0,
+            termy_x::trends_desk::StoredReport {
+                file: format!("done-archive-{topic_id}-{now}"),
+                topic_id: topic_id.to_string(),
+                fetched_at_unix: now,
+                query,
+                focus,
+                markdown: "Confirmed replies and handled cards moved to History on Refresh."
+                    .to_string(),
+                posts: done,
+            },
+        );
     }
 
     pub(crate) fn now_unix() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_secs() as i64)
     }
 
     pub(crate) fn visible_posts<'a>(&self, column: &'a ColumnUi) -> Vec<&'a SourcePost> {
         let matched = termy_x::trends_desk::filter_posts(&column.view.posts, &self.filter_text);
         let mut rows = apply_filters(&matched, &self.pack.filters, Self::now_unix());
         if self.pack.sort_heat {
-            let order = termy_x::trends_desk::sort_by_heat(&rows, Self::now_unix());
+            let watch: Vec<String> = self
+                .dk
+                .operator
+                .watchlist
+                .iter()
+                .map(|account| account.handle.clone())
+                .collect();
+            let order = termy_x::trends_desk::sort_ids_for_replies(&rows, Self::now_unix(), &watch);
             rows.sort_by_key(|post| {
                 order
                     .iter()
@@ -49,17 +136,26 @@ impl TrendsDesk {
         rows
     }
 
-    pub(crate) fn hud(&self) -> String {
-        let sent = self
-            .pack
-            .receipts
+    pub(crate) fn opportunity_for(&self, post: &SourcePost) -> Option<String> {
+        let watch: Vec<String> = self
+            .dk
+            .operator
+            .watchlist
             .iter()
-            .filter(|mark| mark.status == "confirmed")
-            .count();
+            .map(|account| account.handle.clone())
+            .collect();
+        termy_x::trends_desk::card_opportunity_badge(post, Self::now_unix(), &watch)
+    }
+
+    pub(crate) fn hud(&self) -> String {
+        let (sent_today, sent_total) =
+            termy_x::trends_desk::sent_today_and_total(&self.pack.receipts, Self::now_unix());
         let drafts =
             termy_x::drafts::load_drafts(&termy_x::trends_desk::drafts_file(&self.data_root)).len();
         let line = hud_line(
-            sent,
+            sent_today,
+            self.pack.reply_goal,
+            sent_total,
             drafts,
             &self.settings.take_provider,
             self.pack.last_refresh,
@@ -92,19 +188,15 @@ impl TrendsDesk {
     }
 
     pub(crate) fn toggle_star(&mut self, id: &str) {
+        let found = self.all_posts().find(|post| post.id == id).cloned();
         if let Some(index) = self.pack.hits.iter().position(|hit| hit.id == id) {
             self.pack.hits.remove(index);
-        } else if let Some(post) = self
-            .columns
-            .iter()
-            .flat_map(|column| column.view.posts.iter())
-            .find(|post| post.id == id)
-        {
+        } else if let Some(post) = found {
             self.pack.hits.push(termy_x::trends_desk::HitItem {
                 id: post.id.clone(),
                 url: post.url.clone(),
                 author: post.author.clone(),
-                text: post.text.clone(),
+                text: post.text,
                 note: String::new(),
             });
         }
@@ -124,12 +216,19 @@ impl TrendsDesk {
                 self.palette = false;
             } else if key == "backspace" {
                 self.palette_query.pop();
+            } else if ctrl && key == "v" {
+                self.palette_paste(cx);
+            } else if key == "enter" {
+                self.palette_enter(cx);
             }
             cx.notify();
             return true;
         }
         if self.surface != termy_x::trends_desk::Surface::Columns || self.field.is_some() {
             return false;
+        }
+        if ctrl && key == "v" && self.paste_link_key(cx) {
+            return true;
         }
         match desk_key(key, ctrl, shift) {
             DeskKey::Palette => self.palette = true,
@@ -221,11 +320,29 @@ impl TrendsDesk {
                 }
             ));
         let mut rows = vec![
+            ("studio".into(), "Create Post · X Growth Studio".into()),
             ("hits".into(), "Hit List".into()),
             ("receipts".into(), "Receipts".into()),
             ("heat".into(), "Sort by heat".into()),
+            (
+                "goal".into(),
+                format!(
+                    "Daily reply goal: {} (click to change)",
+                    termy_x::trends_desk::reply_goal_or_default(self.pack.reply_goal)
+                ),
+            ),
+            ("openlink".into(), "Open post link from clipboard".into()),
             ("termy".into(), "Termy areas".into()),
         ];
+        if termy_x::trends_desk::parse_status_ref(&self.palette_query).is_some() {
+            rows.insert(
+                0,
+                (
+                    format!("link:{}", self.palette_query),
+                    "Open the post link you pasted".into(),
+                ),
+            );
+        }
         for column in &self.columns {
             rows.push((
                 format!("subject:{}", column.topic.id),
@@ -239,7 +356,8 @@ impl TrendsDesk {
             ));
         }
         for (id, label) in rows {
-            if !query.is_empty() && !label.to_lowercase().contains(&query) {
+            let link_row = id.starts_with("link:");
+            if !link_row && !query.is_empty() && !label.to_lowercase().contains(&query) {
                 continue;
             }
             let action = id.clone();
@@ -248,7 +366,7 @@ impl TrendsDesk {
                 label,
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.run_palette(&action);
+                    this.run_palette_cx(&action, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -272,11 +390,17 @@ impl TrendsDesk {
             self.save_pack_file();
         } else {
             match action {
+                "studio" => self.surface = termy_x::trends_desk::Surface::PostStudio,
                 "hits" => self.board = "hits".into(),
                 "receipts" => self.board = "receipts".into(),
                 "termy" => self.board = "termy".into(),
                 "heat" => {
                     self.pack.sort_heat = !self.pack.sort_heat;
+                    self.save_pack_file();
+                }
+                "goal" => {
+                    self.pack.reply_goal =
+                        termy_x::trends_desk::next_reply_goal(self.pack.reply_goal);
                     self.save_pack_file();
                 }
                 _ => {}
@@ -309,13 +433,13 @@ impl TrendsDesk {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child("Termy areas use the existing panel, writing only in the Termy XL data folder. Sends still need a click. Image quotes stay unsupported.");
+                .child("Termy areas use the existing panel, writing only in the Ignition data folder. Sends still need a click. Image quotes stay unsupported.");
             let areas = [
                 (crate::x_panel::XSection::Timeline, "Timeline"),
                 (crate::x_panel::XSection::Search, "Search"),
                 (crate::x_panel::XSection::Trends, "Trends"),
                 (crate::x_panel::XSection::Compose, "Compose"),
-                (crate::x_panel::XSection::ReplyGuy, "Reply"),
+                (crate::x_panel::XSection::ReplyGuy, "TermyXL"),
                 (crate::x_panel::XSection::Followers, "Follow"),
                 (crate::x_panel::XSection::Queue, "Receipts"),
             ];
@@ -351,7 +475,7 @@ impl TrendsDesk {
                 list = list.child(format!("{} · {when} · {}", mark.status, mark.url));
             }
             if self.pack.receipts.is_empty() {
-                list = list.child("No replies sent from Termy XL yet.");
+                list = list.child("No replies sent from Ignition yet.");
             }
             list = list.child(button(
                 "desk-board-back-2",
@@ -372,6 +496,11 @@ impl TrendsDesk {
     }
 
     pub(crate) fn maybe_refresh(&mut self, cx: &mut Context<Self>) {
+        // Only the app that holds the shared refresh lock drives OpenCLI.
+        // The other app reads the shared reports.
+        if !self.refresh_owner {
+            return;
+        }
         let now = Self::now_unix();
         if !termy_x::trends_desk::should_auto_refresh(
             self.pack.last_refresh,
@@ -392,6 +521,7 @@ impl TrendsDesk {
             .map(|column| column.topic.id.clone())
             .or_else(|| self.columns.first().map(|column| column.topic.id.clone()));
         if let Some(id) = id {
+            self.archive_replied_cards(&id);
             self.start_run(std::slice::from_ref(&id), cx);
         }
     }
@@ -416,35 +546,49 @@ impl TrendsDesk {
         _per_row: usize,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        if self.board == "xpanel" {
-            if let Some(panel) = &self.x_panel {
-                return div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(button(
-                        "desk-x-back",
-                        "Back to XL",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.board = "subject".into();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(div().flex_1().min_h(px(0.0)).child(panel.clone()))
-                    .into_any_element();
-            }
+        if self.board == "xpanel"
+            && let Some(panel) = &self.x_panel
+        {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(button(
+                    "desk-x-back",
+                    "Back to XL",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.board = "subject".into();
+                        cx.notify();
+                    }),
+                ))
+                .child(div().flex_1().min_h(px(0.0)).child(panel.clone()))
+                .into_any_element();
         }
         let index = self
             .columns
             .iter()
             .position(|column| column.topic.id == self.settings.subject_id)
             .unwrap_or(0);
+        if self.board == "link" {
+            return self.link_page(width, cx);
+        }
         if let Some(page) = self.special_page(cx) {
-            return page;
+            return self.wrap_scroll_page(termy_x::trends_desk::PANE_BOARD, page, cx);
         }
         let Some(column) = self.columns.get(index) else {
-            return div().child("No subjects yet.").into_any_element();
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child("No columns yet. A column is one saved search, for example AI or Law.")
+                .child(button(
+                    "desk-no-columns-settings",
+                    "Add a column in Settings",
+                    true,
+                    cx.listener(|this, _, _, cx| this.nav(termy_x::trends_desk::Nav::Settings, cx)),
+                ))
+                .into_any_element();
         };
         let subject_key = format!("subject:{}", column.topic.id);
         let subject_selected = self.selected.as_deref() == Some(subject_key.as_str());
@@ -463,7 +607,9 @@ impl TrendsDesk {
         } else {
             "OpenCLI"
         };
-        let sort_icon = if column.topic.sort == "popular" {
+        let sort_icon = if column.topic.sort == termy_x::trends_desk::HIDDEN20_SORT {
+            "Hidden 20m"
+        } else if column.topic.sort == "popular" {
             "Top"
         } else {
             "Newest"
@@ -528,25 +674,22 @@ impl TrendsDesk {
                     )
                     .child({
                         let topic_id = column.topic.id.clone();
-                        let mut list = div()
-                            .id("desk-take-list")
+                        let mut list = self
+                            .scroll_pane(termy_x::trends_desk::PANE_FEED, cx)
                             .flex_1()
                             .min_h(px(0.0))
-                            .overflow_y_scroll()
                             .flex()
                             .flex_row()
                             .flex_wrap()
                             .items_start()
                             .gap(px(12.0));
                         if column.view.phase == Phase::Loading && visible.is_empty() {
-                            list = list.child(status_row(
-                                "Loading takes…",
-                                refresh_button(topic_id.clone(), cx),
-                            ));
+                            list = list
+                                .child(status_row("Loading takes…", refresh_button(topic_id, cx)));
                         } else if column.view.phase == Phase::Error && visible.is_empty() {
                             list = list.child(status_row(
                                 &column.view.banner,
-                                refresh_button(topic_id.clone(), cx),
+                                refresh_button(topic_id, cx),
                             ));
                         } else if visible.is_empty() {
                             list = list.child(
@@ -557,7 +700,7 @@ impl TrendsDesk {
                                     .gap(px(8.0))
                                     .h(px(36.0))
                                     .child("No results yet. Search for a topic.")
-                                    .child(refresh_button(topic_id.clone(), cx)),
+                                    .child(refresh_button(topic_id, cx)),
                             );
                         }
                         if hidden > 0 {
@@ -577,7 +720,7 @@ impl TrendsDesk {
                                 div()
                                     .w(px(frame.width))
                                     .min_w(px(0.0))
-                                    .child(self.tweet_card(post, column, frame.width, cx)),
+                                    .child(self.tweet_card(post, &column.tags, frame.width, cx)),
                             );
                         }
                         list
@@ -611,6 +754,97 @@ impl TrendsDesk {
             .children(rows)
             .into_any_element()
     }
+
+    fn subject_column_index(&self) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|column| column.topic.id == self.settings.subject_id)
+            .or_else(|| (!self.columns.is_empty()).then_some(0))
+    }
+
+    pub(crate) fn viral_is_active(&self) -> bool {
+        self.subject_column_index()
+            .is_some_and(|index| self.columns[index].topic.sort == "popular")
+    }
+
+    pub(crate) fn treg_is_active(&self) -> bool {
+        self.subject_column_index()
+            .is_some_and(|index| self.columns[index].topic.search_source == "treg")
+    }
+
+    pub(crate) fn viral_nav_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let active = self.viral_is_active();
+        button(
+            "desk-viral-search",
+            if active { "Viral ✓" } else { "Viral" },
+            active,
+            cx.listener(|this, _, _, cx| {
+                this.run_viral_search(cx);
+                cx.notify();
+            }),
+        )
+    }
+
+    pub(crate) fn treg_nav_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let active = self.treg_is_active();
+        button(
+            "desk-treg-source",
+            if active { "Treg ✓" } else { "Treg" },
+            active,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_treg_source(cx);
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Fetch the current subject's most engaged posts through the desk's
+    /// existing search (OpenCLI by default), then rank what could go viral.
+    /// Does not switch to Treg.
+    pub(crate) fn run_viral_search(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.subject_column_index() else {
+            self.action_note = "Add a subject column first.".into();
+            return;
+        };
+        termy_x::trends_desk::apply_viral_sort(&mut self.columns[index].topic.sort);
+        let topic_id = self.columns[index].topic.id.clone();
+        let source = if self.columns[index].topic.search_source == "treg" {
+            "Treg"
+        } else {
+            "OpenCLI"
+        };
+        self.persist_topics();
+        self.surface = termy_x::trends_desk::Surface::Columns;
+        self.action_note = format!(
+            "{source} · most engaged posts for this topic, ranked for what could go viral."
+        );
+        self.start_run(std::slice::from_ref(&topic_id), cx);
+    }
+
+    /// Optional Treg provider for the current topic's existing query.
+    /// A missing or rejected key is shown as an error; nothing is invented.
+    /// Switching back uses the free OpenCLI path.
+    pub(crate) fn toggle_treg_source(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.subject_column_index() else {
+            self.action_note = "Add a subject column first.".into();
+            return;
+        };
+        let using_treg = self.columns[index].topic.search_source == "treg";
+        self.columns[index].topic.search_source = if using_treg {
+            "opencli".into()
+        } else {
+            "treg".into()
+        };
+        let topic_id = self.columns[index].topic.id.clone();
+        self.persist_topics();
+        self.surface = termy_x::trends_desk::Surface::Columns;
+        self.action_note = if using_treg {
+            "OpenCLI · free Trends Desk search.".into()
+        } else {
+            "Treg · optional provider for this topic. If the key is missing or rejected, you will see an error. Nothing is invented.".into()
+        };
+        self.start_run(std::slice::from_ref(&topic_id), cx);
+    }
 }
 
 fn sort_toggle(
@@ -618,12 +852,18 @@ fn sort_toggle(
     current_sort: &str,
     cx: &mut Context<TrendsDesk>,
 ) -> gpui_kit::AnyElement {
+    // Top (popular) -> Newest -> Hidden 20m -> Top. Hidden 20m is only
+    // reachable from here; the Viral nav button never sets it.
     let next_sort = if current_sort == "popular" {
         "newest"
+    } else if current_sort == "newest" {
+        termy_x::trends_desk::HIDDEN20_SORT
     } else {
         "popular"
     };
-    let label = if current_sort == "popular" {
+    let label = if current_sort == termy_x::trends_desk::HIDDEN20_SORT {
+        "Hidden 20m"
+    } else if current_sort == "popular" {
         "Top"
     } else {
         "Newest"
@@ -643,7 +883,9 @@ fn sort_toggle(
                 } else {
                     "OpenCLI"
                 };
-                let sort_label = if column.topic.sort == "popular" {
+                let sort_label = if column.topic.sort == termy_x::trends_desk::HIDDEN20_SORT {
+                    "Hidden 20m"
+                } else if column.topic.sort == "popular" {
                     "Top"
                 } else {
                     "Newest"
@@ -656,7 +898,7 @@ fn sort_toggle(
                     ),
                     posts: kept,
                     posts_cached: true,
-                    query: query.clone(),
+                    query,
                 };
                 this.start_run(std::slice::from_ref(&topic_id), cx);
             }
@@ -676,19 +918,18 @@ fn source_toggle(
     } else {
         "treg"
     };
-    let label = if current_source == "treg" {
-        "Switch to OpenCLI"
-    } else {
-        "Switch to Treg"
-    };
+    let is_treg = current_source == "treg";
+    let label = if is_treg { "OpenCLI" } else { "Treg" };
     button(
         format!("desk-source-toggle-{column_index}"),
         label,
-        false,
+        is_treg,
         cx.listener(move |this, _, _, cx| {
             if let Some(column) = this.columns.get_mut(column_index) {
                 column.topic.search_source = next_source.to_string();
-                this.save_pack_file();
+                let topic_id = column.topic.id.clone();
+                this.persist_topics();
+                this.start_run(std::slice::from_ref(&topic_id), cx);
             }
             cx.stop_propagation();
             cx.notify();
@@ -782,6 +1023,7 @@ fn refresh_button(topic_id: String, cx: &mut Context<TrendsDesk>) -> gpui_kit::A
                 this.pack.last_refresh,
             );
             if pressed.started {
+                this.archive_replied_cards(&topic_id);
                 this.pack.last_refresh = pressed.last_refresh;
                 this.save_pack_file();
                 this.start_run(std::slice::from_ref(&topic_id), cx);
@@ -789,4 +1031,83 @@ fn refresh_button(topic_id: String, cx: &mut Context<TrendsDesk>) -> gpui_kit::A
             cx.stop_propagation();
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::done_ids_urls;
+    use std::collections::HashMap;
+    use termy_x::trends_desk::{PackFile, ReplyMark, SavedTake, TakeDraft};
+
+    #[test]
+    fn done_ids_skips_failed_receipts_and_empty_or_pending_takes() {
+        let mut pack = PackFile::default();
+        pack.receipts.push(ReplyMark {
+            card_id: "failed-card".into(),
+            url: "https://x.com/a/status/1".into(),
+            at_unix: 10,
+            status: "failed".into(),
+            text: "oops".into(),
+            parent_id: "failed-card".into(),
+            parent_url: String::new(),
+            reply_id: String::new(),
+            reply_url: String::new(),
+        });
+        pack.receipts.push(ReplyMark {
+            card_id: "ok-card".into(),
+            url: "https://x.com/a/status/2".into(),
+            at_unix: 11,
+            status: "confirmed".into(),
+            text: "nice".into(),
+            parent_id: "ok-card".into(),
+            parent_url: String::new(),
+            reply_id: String::new(),
+            reply_url: String::new(),
+        });
+        pack.current_takes.insert(
+            "empty-saved".into(),
+            SavedTake {
+                text: "   ".into(),
+                provider: "agy".into(),
+                tone: "Smart".into(),
+            },
+        );
+        let mut takes = HashMap::new();
+        takes.insert(
+            "pending-card".into(),
+            TakeDraft {
+                text: "partial".into(),
+                source: "pending",
+                note: String::new(),
+                variants: Vec::new(),
+            },
+        );
+        takes.insert(
+            "failed-take".into(),
+            TakeDraft {
+                text: "".into(),
+                source: "agy",
+                note: "error".into(),
+                variants: Vec::new(),
+            },
+        );
+        takes.insert(
+            "done-take".into(),
+            TakeDraft {
+                text: "Real reply".into(),
+                source: "agy",
+                note: "ok".into(),
+                variants: Vec::new(),
+            },
+        );
+        let (ids, urls) = done_ids_urls(&pack, &takes);
+        assert!(ids.contains("ok-card"));
+        assert!(urls.contains("https://x.com/a/status/2"));
+        assert!(ids.contains("done-take"));
+        assert!(!ids.contains("failed-card"));
+        assert!(!urls.contains("https://x.com/a/status/1"));
+        assert!(!ids.contains("pending-card"));
+        assert!(!ids.contains("failed-take"));
+        assert!(!ids.contains("empty-saved"));
+    }
 }

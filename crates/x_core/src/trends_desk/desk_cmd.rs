@@ -1,7 +1,7 @@
-//! Non-interactive Termy XL commands for Grok Bot and Hermes.
+﻿//! Non-interactive Ignition commands for Grok Bot and Hermes.
 //!
 //! Every result says `posted: false`. Queueing a reply writes a draft in the
-//! Termy XL data folder. Nothing here publishes.
+//! Ignition data folder. Nothing here publishes.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ pub fn search_subject(data_root: &Path, subject: &str, runner: Arc<dyn CommandRu
     };
     let topics = store.load_topics();
     let Some(topic) = topic_by_subject(&topics, subject) else {
-        return fail(&format!("no Termy XL column named {subject}"));
+        return fail(&format!("no Ignition column named {subject}"));
     };
     let settings = store.load_settings();
     let desk = OpenCliDesk::new(&isolated_opencli_config(data_root), runner).with_hermes_dir(None);
@@ -79,7 +79,7 @@ pub fn find_cached_post(data_root: &Path, tweet: &str) -> Result<SourcePost, Str
                 || post.url == tweet.trim()
                 || post.url.ends_with(&format!("/{wanted}"))
         })
-        .ok_or_else(|| format!("tweet {wanted} is not in the Termy XL desk cache"))
+        .ok_or_else(|| format!("tweet {wanted} is not in the Ignition desk cache"))
 }
 
 pub fn takes_for_tweet(
@@ -136,7 +136,7 @@ pub fn save_draft(data_root: &Path, text: &str, tweet: Option<&str>) -> Value {
     queue_reply(data_root, tweet.unwrap_or(""), text)
 }
 
-/// Write one reply into the Termy XL draft file. Does not post.
+/// Write one reply into the Ignition draft file. Does not post.
 pub fn queue_reply(data_root: &Path, tweet: &str, text: &str) -> Value {
     let text = text.trim();
     if text.is_empty() {
@@ -230,13 +230,16 @@ mod tests {
     }
 
     #[test]
-    fn install_script_refuses_termy_x_and_checks_hashes() {
-        let script = include_str!("../../../../scripts/windows/install-termy-xl.ps1");
-        assert!(script.contains("Refusing to rewrite"));
-        assert!(script.contains("termy-7154b8a5.exe"));
-        assert!(script.contains("Get-FileHash"));
-        assert!(script.contains(".bak"));
-        assert!(script.contains("trends_desk.exe"));
+    fn install_script_installs_one_termy_and_refuses_x_exe() {
+        let script = include_str!("../../../../scripts/windows/install-unified.ps1");
+        assert!(script.contains("termy.exe"));
+        assert!(script.contains("Refusing to install a file named x.exe"));
+        assert!(script.contains("Termy XL"));
+        assert!(script.contains("TermyXUnified"));
+        assert!(script.contains("ignition"));
+        assert!(script.contains("does not copy an account"));
+        let forwarder = include_str!("../../../../scripts/windows/install-termy-xl.ps1");
+        assert!(forwarder.contains("install-unified.ps1"));
     }
 
     #[test]

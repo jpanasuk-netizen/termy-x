@@ -50,6 +50,20 @@ pub trait CommandRunner: Send + Sync {
     ) -> Result<CommandOutput, String> {
         self.run_timeout(program, args, timeout)
     }
+
+    /// Like `run_timeout`, with extra environment variables for the child.
+    /// Trends Desk pins OpenCLI to its own `desk` browser profile this way
+    /// so reads never touch the everyday Chrome. Test doubles ignore the
+    /// environment and keep matching on the argument vector.
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        self.run_timeout(program, args, timeout)
+    }
 }
 
 pub struct SystemRunner;
@@ -80,6 +94,16 @@ impl CommandRunner for SystemRunner {
     ) -> Result<CommandOutput, String> {
         self.execute(program, args, timeout, false)
     }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        self.execute_env(program, args, env, timeout, true)
+    }
 }
 
 impl SystemRunner {
@@ -90,9 +114,23 @@ impl SystemRunner {
         timeout: Duration,
         silence_opencli: bool,
     ) -> Result<CommandOutput, String> {
+        self.execute_env(program, args, &[], timeout, silence_opencli)
+    }
+
+    fn execute_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &str)],
+        timeout: Duration,
+        silence_opencli: bool,
+    ) -> Result<CommandOutput, String> {
         let resolved =
             resolve_program(program).ok_or_else(|| format!("command not found: {program}"))?;
         let mut command = command_for(&resolved, args);
+        for (key, value) in env {
+            command.env(key, value);
+        }
         hide_console(&mut command);
         // OpenCLI's owned window is visible unless `--window background`
         // or this minimizer parks it. Native click/key input is refused
@@ -127,7 +165,6 @@ fn is_opencli_program(program: &str) -> bool {
 /// own X window has these titles too, so callers only auto-track windows
 /// that were *not* open when the call started (plus the parked
 /// about:blank placeholder, which is the automation window's idle state).
-#[allow(dead_code)] // used by the Windows sweep + tests
 fn is_automation_title(title: &str) -> bool {
     title == "about:blank - Google Chrome"
         || title == "about:blank"
@@ -135,6 +172,45 @@ fn is_automation_title(title: &str) -> bool {
         || title == "Home / X - Google Chrome"
         || title.ends_with(" / X - Google Chrome")
         || (title.starts_with("x.com") && title.ends_with("- Google Chrome"))
+}
+
+/// Which Chrome windows a desk call may minimize: only windows it owns —
+/// created during the call (missing from `baseline`) and either already
+/// tracked by id or showing an automation title. A window open before the
+/// call, or any non-automation window, is never returned. Pure so the
+/// own-windows-only rule is covered by a test.
+pub fn windows_to_minimize(
+    baseline: &[isize],
+    current: &[(isize, String)],
+    tracked: &[isize],
+) -> Vec<isize> {
+    current
+        .iter()
+        .filter(|(hwnd, _)| !baseline.contains(hwnd))
+        .filter(|(hwnd, title)| tracked.contains(hwnd) || is_automation_title(title))
+        .map(|(hwnd, _)| *hwnd)
+        .collect()
+}
+
+#[cfg(test)]
+mod own_window_tests {
+    use super::*;
+
+    #[test]
+    fn only_new_windows_we_own_are_minimized() {
+        let baseline = vec![10isize, 11];
+        let current = vec![
+            (10isize, "X - Google Chrome".to_string()),
+            (12isize, "X - Google Chrome".to_string()),
+            (13isize, "Inbox - Google Chrome".to_string()),
+            (14isize, "about:blank - Google Chrome".to_string()),
+        ];
+        let mut got = windows_to_minimize(&baseline, &current, &[]);
+        got.sort();
+        assert_eq!(got, vec![12, 14]);
+        assert!(windows_to_minimize(&baseline, &current, &[13]).contains(&13));
+        assert!(!windows_to_minimize(&baseline, &current, &[10]).contains(&10));
+    }
 }
 
 /// Keeps OpenCLI's Chrome automation window minimized while a command
@@ -188,10 +264,11 @@ impl OpencliSilence {
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
         }
-        // Final sweep: park whatever the call left behind, minimized.
+        // Final sweep: minimize only windows this call tracked as its own.
+        // A window that existed before the call is never touched.
         let tracked = self.tracked.lock().expect("tracked").clone();
-        for (hwnd, title) in chrome_windows() {
-            if tracked.contains(&hwnd) || title == "about:blank - Google Chrome" {
+        for (hwnd, _title) in chrome_windows() {
+            if tracked.contains(&hwnd) {
                 minimize_window(hwnd);
             }
         }
@@ -225,23 +302,25 @@ impl OpencliSilence {
     fn finish(self) {}
 }
 
-/// One sweep: minimize the parked placeholder and any *new* Chrome
-/// window showing an automation title (a window the call itself created).
+/// One sweep: minimize only windows this desk call created (absent from
+/// the baseline and either already tracked or showing an automation
+/// title). Jeremy's own windows — anything open before the call — are
+/// never minimized, closed, or focused.
 #[cfg(windows)]
 fn silence_sweep(baseline: &[isize], tracked: &Arc<Mutex<Vec<isize>>>) {
-    for (hwnd, title) in chrome_windows() {
-        let mut tracked = tracked.lock().expect("tracked");
-        let known = tracked.contains(&hwnd);
-        if known
-            || title == "about:blank - Google Chrome"
-            || (!baseline.contains(&hwnd) && is_automation_title(&title))
+    let current = chrome_windows();
+    let owned = {
+        let tracked = tracked.lock().expect("tracked");
+        windows_to_minimize(baseline, &current, &tracked)
+    };
+    for hwnd in owned {
         {
-            if !known {
+            let mut tracked = tracked.lock().expect("tracked");
+            if !tracked.contains(&hwnd) {
                 tracked.push(hwnd);
             }
-            drop(tracked);
-            minimize_window(hwnd);
         }
+        minimize_window(hwnd);
     }
 }
 
@@ -350,6 +429,102 @@ mod win32 {
         path.rsplit(['\\', '/'])
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe"))
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attrs: *mut c_void, name: *const u16) -> Hwnd;
+        fn SetInformationJobObject(job: Hwnd, class: i32, info: *const c_void, len: u32) -> Bool;
+        fn AssignProcessToJobObject(job: Hwnd, process: Hwnd) -> Bool;
+    }
+
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The job handle lives for the
+    /// process, so helpers in it die when Termy exits, including node and
+    /// Python children of a CLI shim.
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+    #[repr(C)]
+    struct JobBasicLimits {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct JobExtendedLimits {
+        basic: JobBasicLimits,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    unsafe fn create_helper_job() -> Option<isize> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let limits = JobExtendedLimits {
+                basic: JobBasicLimits {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: KILL_ON_JOB_CLOSE,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_counters: [0; 6],
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let set = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const limits).cast(),
+                std::mem::size_of::<JobExtendedLimits>() as u32,
+            );
+            if set == 0 {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(job as isize)
+        }
+    }
+
+    fn helper_job() -> Option<Hwnd> {
+        use std::sync::OnceLock;
+        static JOB: OnceLock<isize> = OnceLock::new();
+        let raw = *JOB.get_or_init(|| unsafe { create_helper_job().unwrap_or(0) });
+        if raw == 0 { None } else { Some(raw as Hwnd) }
+    }
+
+    pub fn assign_helper(pid: u32) {
+        let Some(job) = helper_job() else {
+            return;
+        };
+        unsafe {
+            // PROCESS_SET_QUOTA | PROCESS_TERMINATE, required to join a job.
+            let process = OpenProcess(0x0100 | 0x0001, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            let _ = AssignProcessToJobObject(job, process);
+            let _ = CloseHandle(process);
+        }
     }
 }
 
@@ -491,7 +666,55 @@ fn command_for(resolved: &ResolvedProgram, args: &[String]) -> Command {
     }
 }
 
+#[cfg(windows)]
+fn unwrap_npm_node_shim(shim_path: &Path, markers: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    let dir = shim_path.parent()?;
+    let body = std::fs::read_to_string(shim_path).ok()?;
+    let lower = body.to_ascii_lowercase();
+    let mut rel: Option<String> = None;
+    for marker in markers {
+        let needle = marker.to_ascii_lowercase();
+        if let Some(at) = lower.find(&needle) {
+            let after = &body[at + needle.len()..];
+            let quoted = at > 0 && matches!(body.as_bytes()[at - 1], b'"' | b'\'');
+            let token = if quoted {
+                after.split(['"', '\'', '\r', '\n']).next()
+            } else {
+                after.split(['"', '\'', '\r', '\n', ' ', '\t']).next()
+            }
+            .unwrap_or("")
+            .trim();
+            if token.ends_with(".js") && !token.is_empty() {
+                rel = Some(token.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR));
+                break;
+            }
+        }
+    }
+    let script = dir.join(rel?);
+    if !script.is_file() {
+        return None;
+    }
+    let sibling = dir.join("node.exe");
+    let node = if sibling.is_file() {
+        sibling
+    } else {
+        resolve_with_path("node", std::env::var_os("PATH").as_deref())?.path
+    };
+    Some((node, script))
+}
+
 fn cmd_command(path: &Path, args: &[String]) -> Command {
+    #[cfg(windows)]
+    if let Some((node, script)) =
+        unwrap_npm_node_shim(path, &["%dp0%\\", "%dp0%/", "%~dp0\\", "%~dp0/", "%~dp0"])
+    {
+        // Bypass `cmd.exe /S /C`: `cmd` truncates arguments at the first newline
+        // and expands `%...%` tokens inside multi-line posts and URLs.
+        let mut command = Command::new(node);
+        command.arg(script);
+        command.args(args);
+        return command;
+    }
     let mut command = Command::new(if cfg!(windows) { "cmd.exe" } else { "cmd" });
     command.arg("/D");
     #[cfg(windows)]
@@ -510,6 +733,21 @@ fn cmd_command(path: &Path, args: &[String]) -> Command {
 }
 
 fn powershell_command(path: &Path, args: &[String]) -> Command {
+    #[cfg(windows)]
+    if let Some((node, script)) = unwrap_npm_node_shim(
+        path,
+        &[
+            "$basedir\\",
+            "$basedir/",
+            "$PSScriptRoot\\",
+            "$PSScriptRoot/",
+        ],
+    ) {
+        let mut command = Command::new(node);
+        command.arg(script);
+        command.args(args);
+        return command;
+    }
     let mut command = Command::new(if cfg!(windows) {
         "powershell.exe"
     } else {
@@ -574,6 +812,19 @@ fn hide_console(command: &mut Command) {
     }
 }
 
+/// Put a helper this process started into a job that ends when Termy ends.
+/// Do not pass a user shell, or a browser the user opened themselves.
+pub fn adopt_helper(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        win32::assign_helper(child.id());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+    }
+}
+
 /// After the child exits, its pipes normally close at once. A
 /// grandchild that inherited them (a CLI daemon, a browser helper)
 /// can hold them open forever; joining the reader threads unbounded
@@ -595,6 +846,7 @@ fn output_with_timeout(mut command: Command, timeout: Duration) -> Result<Comman
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    adopt_helper(&child);
     let out_rx = spawn_pipe_reader(child.stdout.take());
     let err_rx = spawn_pipe_reader(child.stderr.take());
     let started = Instant::now();
@@ -664,13 +916,13 @@ fn kill_process_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
         let pid = child.id().to_string();
-        let killed = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid])
+        let mut kill = Command::new("taskkill");
+        kill.args(["/T", "/F", "/PID", &pid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+            .stderr(Stdio::null());
+        hide_console(&mut kill);
+        let killed = kill.status().is_ok_and(|status| status.success());
         if !killed {
             let _ = child.kill();
         }
@@ -853,6 +1105,56 @@ impl Http for UreqHttp {
             Err(error) => Err(error.to_string()),
         }
     }
+}
+
+/// Follow a short link's redirects to its real destination (e.g. `t.co/…` →
+/// `x.com/i/article/…`). Used to expand links in desk post text. Best effort:
+/// returns `None` on any error and never panics.
+pub fn resolve_redirect(url: &str) -> Option<String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(5))
+        .timeout_connect(Duration::from_secs(3))
+        .build();
+    let mut current = url.to_string();
+    for _ in 0..6 {
+        // HEAD first (no body download); fall back to GET if HEAD is refused.
+        let response = match agent.head(&current).call() {
+            ok @ Ok(_) => ok,
+            Err(_) => agent.get(&current).call(),
+        };
+        match response {
+            Ok(response) if (300..400).contains(&response.status()) => {
+                let location = response.header("location")?;
+                current = join_url(&current, location);
+            }
+            Ok(response) => return Some(response.get_url().to_string()),
+            Err(ureq::Error::Status(code, response)) if (300..400).contains(&code) => {
+                let location = response.header("location")?;
+                current = join_url(&current, location);
+            }
+            _ => return None,
+        }
+    }
+    Some(current)
+}
+
+fn join_url(base: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_string();
+    }
+    if let Some(scheme_end) = base.find("://") {
+        let after = &base[scheme_end + 3..];
+        let host_end = after.find('/').unwrap_or(after.len());
+        let host = &after[..host_end];
+        if location.starts_with('/') {
+            return format!("{}://{}{}", &base[..scheme_end], host, location);
+        }
+    }
+    location.to_string()
 }
 
 #[derive(Default)]
@@ -1146,6 +1448,64 @@ mod tests {
             output.stdout,
             output.stderr
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn npm_cmd_shim_unwraps_node_entrypoint_and_preserves_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir
+            .path()
+            .join("node_modules")
+            .join("@jackwener")
+            .join("opencli")
+            .join("dist")
+            .join("src");
+        std::fs::create_dir_all(&entry).unwrap();
+        let main_js = entry.join("main.js");
+        std::fs::write(
+            &main_js,
+            "console.log(JSON.stringify(process.argv.slice(2)));\n",
+        )
+        .unwrap();
+        let cmd = dir.path().join("opencli.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@jackwener\\opencli\\dist\\src\\main.js\" %*\r\n",
+        )
+        .unwrap();
+        let fake_node = dir.path().join("node.exe");
+        std::fs::write(&fake_node, b"MZ").unwrap();
+
+        let (resolved_node, resolved_script) =
+            super::unwrap_npm_node_shim(&cmd, &["%dp0%\\", "%dp0%/", "%~dp0\\", "%~dp0/", "%~dp0"])
+                .expect("npm shim should unwrap to node.exe + main.js");
+        assert_eq!(resolved_node, fake_node);
+        assert_eq!(resolved_script, main_js);
+
+        // Remove dummy node.exe so PATH `node` runs if installed on this machine.
+        std::fs::remove_file(&fake_node).unwrap();
+        if resolve_program("node").is_some() {
+            let body = "Line 1 hook.\n\nLine 2 detail.\nLine 3 CTA";
+            let output = SystemRunner
+                .run(
+                    cmd.to_str().unwrap(),
+                    &[
+                        "twitter".into(),
+                        "post".into(),
+                        body.into(),
+                        "--window".into(),
+                        "background".into(),
+                    ],
+                )
+                .expect("unwrapped npm shim runs with real node");
+            assert_eq!(output.status, 0);
+            let parsed: Vec<String> = serde_json::from_str(output.stdout.trim()).unwrap();
+            assert_eq!(
+                parsed,
+                vec!["twitter", "post", body, "--window", "background"]
+            );
+        }
     }
 
     #[test]

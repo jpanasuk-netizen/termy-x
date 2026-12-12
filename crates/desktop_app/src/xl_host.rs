@@ -1,4 +1,4 @@
-//! Place Termy XL against Termy X, or on the right half of the monitor.
+//! Place Ignition against Termy X, or on the right half of the monitor.
 
 use gpui_kit::{App, Window, px, size};
 
@@ -22,8 +22,7 @@ pub(crate) fn snapped_frame(cx: &App) -> termy_x::trends_desk::DeskFrame {
     let monitor = monitor_rect_app(cx);
     let root = termy_x::trends_desk::termy_xl_data_root();
     let docked = termy_x::trends_desk::DeskStore::open_isolated(&root)
-        .map(|store| store.load_settings().docked)
-        .unwrap_or(true);
+        .map_or(true, |store| store.load_settings().docked);
     ensure_location_hook(&root);
     let host = seen_host();
     let (snap, line) = termy_x::trends_desk::attach_plan(host.as_ref(), monitor, true, docked);
@@ -79,15 +78,15 @@ pub(crate) fn monitor_rect(window: &Window, cx: &App) -> WindowRect {
 }
 
 pub(crate) fn monitor_rect_app(cx: &App) -> WindowRect {
-    cx.displays()
-        .first()
-        .map(|display| rect_from_bounds(display.visible_bounds()))
-        .unwrap_or(WindowRect {
+    cx.displays().first().map_or(
+        WindowRect {
             x: 0.0,
             y: 0.0,
             width: 3440.0,
             height: 1440.0,
-        })
+        },
+        |display| rect_from_bounds(display.visible_bounds()),
+    )
 }
 
 fn rect_from_bounds(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> WindowRect {
@@ -117,7 +116,7 @@ pub(crate) fn focus_existing() {
             SetForegroundWindow, SetWindowPos, ShowWindow,
         };
         use windows::core::PCWSTR;
-        let title: Vec<u16> = "Termy XL"
+        let title: Vec<u16> = "Ignition"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -187,6 +186,213 @@ pub(crate) fn find_termy_x() -> Option<WindowRect> {
     termy_host().map(|host| host.rect)
 }
 
+/// Bring the regular Termy X window to the front; launch it when it is not
+/// running. This is the Ctrl+Shift+X path inside Ignition: the same chord
+/// that toggles the X panel in Termy should hand focus back to Termy from
+/// the desk, so the two windows stay one keystroke apart in both directions.
+pub(crate) fn focus_or_launch_termy() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if focus_termy_win32() {
+            return true;
+        }
+        launch_termy_fallback()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn focus_termy_win32() -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetForegroundWindow, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        ShowWindow,
+    };
+    use windows::core::PCWSTR;
+
+    // Fast path: the host title often starts with the app name.
+    let mut hwnd =
+        unsafe { FindWindowW(PCWSTR::null(), windows::core::w!("Termy")) }.unwrap_or_default();
+    if hwnd.is_invalid() {
+        // Slow path: enumerate and match the same predicates the dock uses.
+        hwnd = termy_hwnd_by_scan();
+    }
+    if hwnd.is_invalid() {
+        return false;
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let _ = GetForegroundWindow();
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn window_is_termy(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+
+    #[repr(C)]
+    struct RectWin {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    unsafe extern "system" {
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetWindowRect(hwnd: isize, rect: *mut RectWin) -> i32;
+    }
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return false;
+    }
+    let mut title_buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+    let title = String::from_utf16_lossy(&title_buf[..len.max(0) as usize]);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    let image = process_image(pid).unwrap_or_default();
+    let seen = termy_x::trends_desk::SeenWindow {
+        title,
+        image,
+        minimized: false,
+        rect: WindowRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+    };
+    // The rect fields are unused by the predicates; only title/image matter.
+    let _ = RECT_OF_MARK;
+    termy_x::trends_desk::is_termy_x_image(&seen.image) || {
+        let lower = seen.title.trim().to_ascii_lowercase();
+        !lower.contains("ignition")
+            && !lower.contains("termy xl")
+            && !lower.contains("termy-xl")
+            && !lower.contains("termy_xl")
+            && !lower.contains("trends_desk")
+            && (lower == "termy"
+                || lower.starts_with("termy ")
+                || lower.ends_with(" - termy")
+                || lower.contains(" - termy"))
+    }
+}
+
+// Marker so the unused-rect import above stays honest if the scan grows.
+const RECT_OF_MARK: () = ();
+
+#[cfg(target_os = "windows")]
+fn termy_hwnd_by_scan() -> windows::Win32::Foundation::HWND {
+    use windows::Win32::Foundation::HWND;
+    #[repr(C)]
+    struct RectWin {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    unsafe extern "system" {
+        fn EnumWindows(
+            proc: Option<unsafe extern "system" fn(isize, isize) -> i32>,
+            param: isize,
+        ) -> i32;
+        fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetWindowRect(hwnd: isize, rect: *mut RectWin) -> i32;
+    }
+    struct Bag {
+        hwnd: isize,
+    }
+    unsafe extern "system" fn each(hwnd: isize, param: isize) -> i32 {
+        let bag = unsafe { &mut *(param as *mut Bag) };
+        if unsafe { IsWindowVisible(hwnd) } != 0 {
+            let mut title_buf = [0u16; 512];
+            let len =
+                unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+            let _ = String::from_utf16_lossy(&title_buf[..len.max(0) as usize]);
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if !image_of(pid).map_or(true, |image| {
+                let lower = image.replace('/', "\\").to_ascii_lowercase();
+                let name = lower.rsplit('\\').next().unwrap_or(&lower);
+                name.contains("ignition") || name.contains("trends_desk")
+            }) {
+                let mut rect = RectWin {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 && window_is_termy(hwnd) {
+                    bag.hwnd = hwnd;
+                    return 0;
+                }
+            }
+        }
+        1
+    }
+    let mut bag = Bag { hwnd: 0 };
+    unsafe { EnumWindows(Some(each), std::ptr::from_mut(&mut bag) as isize) };
+    HWND(bag.hwnd as *mut core::ffi::c_void)
+}
+
+#[cfg(target_os = "windows")]
+fn image_of(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    let result = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            windows::Win32::System::Threading::PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    let _ = unsafe { CloseHandle(handle) };
+    (result.is_ok() && len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
+}
+
+#[cfg(target_os = "windows")]
+fn launch_termy_fallback() -> bool {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let local = std::path::PathBuf::from(local);
+        candidates.push(
+            local
+                .join("Programs")
+                .join("TermyXUnified")
+                .join("termy.exe"),
+        );
+        candidates.push(local.join("termyx-app").join("termy.exe"));
+    }
+    for path in candidates {
+        if path.is_file() && std::process::Command::new(&path).spawn().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn termy_host() -> Option<TermyHost> {
     seen_host().map(|host| TermyHost {
         rect: host.rect,
@@ -237,25 +443,6 @@ fn register_location_hook() -> bool {
     }
 }
 
-pub(crate) fn log_attach(
-    root: &std::path::Path,
-    monitor: termy_x::trends_desk::WindowRect,
-    expanded: bool,
-    docked_setting: bool,
-) {
-    use std::sync::Mutex;
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let host = seen_host();
-    let (_snap, line) =
-        termy_x::trends_desk::attach_plan(host.as_ref(), monitor, expanded, docked_setting);
-    let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
-    if *last == line {
-        return;
-    }
-    *last = line.clone();
-    termy_x::trends_desk::append_desk_log(root, &line);
-}
-
 pub(crate) fn fit_window(window: &mut Window) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -266,7 +453,7 @@ pub(crate) fn fit_window(window: &mut Window) -> bool {
         if let Some(hwnd) = crate::native_sdk::win32_window::hwnd_for_window(window) {
             return fit_hwnd(hwnd);
         }
-        return false;
+        false
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -285,28 +472,10 @@ pub(crate) fn place_frame(window: &mut Window, frame: &DeskFrame) -> bool {
 }
 
 impl TrendsDesk {
-    pub(crate) fn follow_host(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
-        if self
-            .last_follow
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(200))
-        {
-            return;
-        }
-        self.last_follow = Some(std::time::Instant::now());
-        ensure_location_hook(&self.data_root);
-        log_attach(
-            &self.data_root,
-            monitor_rect(window, cx),
-            self.frame.expanded,
-            self.settings.docked,
-        );
-        let host = termy_host();
-        if host.as_ref().map(|item| (item.rect, item.minimized)) == self.last_host_key {
-            return;
-        }
-        self.last_host_key = host.as_ref().map(|item| (item.rect, item.minimized));
-        self.last_host = host.as_ref().map(|item| item.rect);
-        self.apply_snap(window, cx, false);
+    pub(crate) fn follow_host(&mut self, _window: &mut Window, _cx: &mut gpui_kit::Context<Self>) {
+        // Ignition docks inside the Termy window. A standalone desk keeps
+        // the bounds it opened with and does not chase or resize Termy.
+        let _ = self.last_follow;
     }
 
     pub(crate) fn retarget(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {

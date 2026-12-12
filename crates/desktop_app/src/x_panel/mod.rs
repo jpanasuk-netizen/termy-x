@@ -1058,7 +1058,7 @@ impl XPanel {
         Self::new_in(cx, fill_window, termy_x::config::default_config_dir())
     }
 
-    /// `config_dir` is the only directory this panel may write. Termy XL passes
+    /// `config_dir` is the only directory this panel may write. Ignition passes
     /// its own data root. Termy X keeps the default config directory.
     pub fn new_in(cx: &mut Context<Self>, fill_window: bool, config_dir: PathBuf) -> Self {
         let config = if fill_window {
@@ -2472,9 +2472,7 @@ impl XPanel {
                         };
                         if previous.as_deref() != Some(handle.as_str()) {
                             panel.fetch_seq = panel.fetch_seq.wrapping_add(1);
-                            for slot in &mut panel.inflight {
-                                *slot = panel.fetch_seq;
-                            }
+                            panel.inflight.fill(panel.fetch_seq);
                         }
                         panel.bind_account(&handle);
                         panel.schedule_supabase_pull(cx);
@@ -5135,11 +5133,10 @@ impl XPanel {
             } else {
                 "rejected"
             };
-            let new_id = result
-                .as_ref()
-                .ok()
-                .map(|receipt| termy_x::publish::action_new_id(receipt))
-                .unwrap_or_else(|| "none".into());
+            let new_id = result.as_ref().ok().map_or_else(
+                || "none".into(),
+                |receipt| termy_x::publish::action_new_id(receipt),
+            );
             termy_x::publish::log_action(action_kind, "ack", &[("ack", ack), ("new_id", &new_id)]);
             let applied = this.update(cx, |panel, cx| {
                 if panel.engage_seq.get(&id).copied() != Some(seq) {
@@ -5482,11 +5479,10 @@ impl XPanel {
             } else {
                 "rejected"
             };
-            let new_id = result
-                .as_ref()
-                .ok()
-                .map(|receipt| termy_x::publish::action_new_id(receipt))
-                .unwrap_or_else(|| "none".into());
+            let new_id = result.as_ref().ok().map_or_else(
+                || "none".into(),
+                |receipt| termy_x::publish::action_new_id(receipt),
+            );
             termy_x::publish::log_action("quote", "ack", &[("ack", ack), ("new_id", &new_id)]);
             let applied = this.update(cx, |panel, cx| {
                 panel.quote_posting = false;
@@ -5646,11 +5642,10 @@ impl XPanel {
             } else {
                 "rejected"
             };
-            let new_id = result
-                .as_ref()
-                .ok()
-                .map(|receipt| termy_x::publish::action_new_id(receipt))
-                .unwrap_or_else(|| "none".into());
+            let new_id = result.as_ref().ok().map_or_else(
+                || "none".into(),
+                |receipt| termy_x::publish::action_new_id(receipt),
+            );
             termy_x::publish::log_action("reply", "ack", &[("ack", ack), ("new_id", &new_id)]);
             let applied = this.update(cx, |panel, cx| {
                 panel.reply_posting = false;
@@ -5992,7 +5987,7 @@ fn fetch_section(
                 }
             },
             XSection::Research => {
-                let config = termy_x::config::XConfig::load(&config_dir);
+                let config = termy_x::config::XConfig::load(config_dir);
                 let runner = termy_x::io::SystemRunner;
                 let hits = if query.trim().is_empty() {
                     Vec::new()
@@ -6033,11 +6028,10 @@ fn fetch_section(
         XSection::Timeline => {
             let page = MockProvider
                 .timeline_page(feed, cursor.as_deref(), limit)
-                .map(|served| served.value)
-                .unwrap_or(termy_x::providers::TimelinePage {
+                .map_or(termy_x::providers::TimelinePage {
                     posts: Vec::new(),
                     next_cursor: None,
-                });
+                }, |served| served.value);
             let more = page.next_cursor.is_some();
             FetchPayload::Timeline {
                 posts: page.posts,
@@ -7173,16 +7167,10 @@ impl XPanel {
                 .items_center()
                 .child(x_button!(
                     "x-open-trends-desk",
-                    "Open Termy XL",
+                    "Open Ignition",
                     cx.listener(|_, _, _, cx| {
-                        if let Err(error) = crate::trends_desk::open_in(
-                            cx,
-                            crate::trends_desk::DeskOptions::default(),
-                        ) {
-                            log::error!("Termy XL did not open: {error}");
-                        }
+                        cx.emit(crate::x_panel::XAskEvent::OpenIgnition);
                         cx.stop_propagation();
-                        cx.notify();
                     })
                 ))
                 .into_any_element(),
@@ -8346,7 +8334,7 @@ impl XPanel {
     fn spawn_frame(&mut self, video: String, cx: &mut Context<Self>) {
         let key = preview::frame_cache_key(&video);
         self.media_cache.insert(key.clone(), MediaState::Loading);
-        let started = key.clone();
+        let started = key;
         cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
@@ -8443,11 +8431,11 @@ impl XPanel {
                 };
                 let failed = matches!(state, MediaState::Failed);
                 panel.media_cache.insert(url.clone(), state);
-                if let Some(video) = panel.preview_fallback.remove(&url) {
-                    if failed {
-                        panel.enqueue_frame(video);
-                        panel.drain_frame_queue(cx);
-                    }
+                if let Some(video) = panel.preview_fallback.remove(&url)
+                    && failed
+                {
+                    panel.enqueue_frame(video);
+                    panel.drain_frame_queue(cx);
                 }
                 cx.notify();
             });
@@ -9905,9 +9893,7 @@ impl XPanel {
                     .text_size(px(12.0))
                     .text_color(rgb(0x93a4c3))
                     .child(
-                        post.original_link()
-                            .map(|url| format!("Original post unavailable \u{b7} {url}"))
-                            .unwrap_or_else(|| "Original post unavailable".to_string()),
+                        post.original_link().map_or_else(|| "Original post unavailable".to_string(), |url| format!("Original post unavailable \u{b7} {url}")),
                     )
             }))
             .children(post.quoted.as_ref().map(|quoted| {
@@ -11667,7 +11653,7 @@ impl XPanel {
                 .await;
             perf_log(&format!("submit post confirmed_ms={}", submit_started.elapsed().as_millis()));
             let ack = if result.is_ok() { "confirmed" } else { "rejected" };
-            let new_id = result.as_ref().ok().map(|receipt| termy_x::publish::action_new_id(receipt)).unwrap_or_else(|| "none".into());
+            let new_id = result.as_ref().ok().map_or_else(|| "none".into(), |receipt| termy_x::publish::action_new_id(receipt));
             termy_x::publish::log_action("post", "ack", &[("ack", ack), ("new_id", &new_id)]);
             let applied = this.update(cx, |panel, cx| {
                 panel.posting = false;

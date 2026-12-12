@@ -769,10 +769,10 @@ impl ActionDb {
         if row.account.is_empty() || row.key.is_empty() {
             return false;
         }
-        if let Some(local) = self.toggle_ref(&row.account, row.kind, &row.key) {
-            if local.pending.is_some() || row.verified_at_ms <= local.verified_at_ms {
-                return false;
-            }
+        if let Some(local) = self.toggle_ref(&row.account, row.kind, &row.key)
+            && (local.pending.is_some() || row.verified_at_ms <= local.verified_at_ms)
+        {
+            return false;
         }
         let toggle = self.toggle_mut(&row.account, row.kind, &row.key);
         toggle.confirmed = row.confirmed;

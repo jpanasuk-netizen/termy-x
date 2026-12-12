@@ -340,6 +340,9 @@ impl TerminalView {
                 panel.update(cx, |panel, cx| panel.rg_ask_notice(message, cx));
                 cx.notify();
             }
+            XAskEvent::OpenIgnition => {
+                self.open_trends_desk(cx);
+            }
             XAskEvent::Grab { marker, quiet } => {
                 let terminal = self
                     .x_ask

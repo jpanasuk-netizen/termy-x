@@ -10,7 +10,7 @@ use crate::reply_guy::{self, Secret};
 
 use super::domain::SourcePost;
 
-/// Windows Termy opens at 1280×820. Termy XL sits beside it at twice the width
+/// Windows Termy opens at 1280×820. Ignition sits beside it at twice the width
 /// and the same height. The window stays resizable.
 pub const COMPANION_WIDTH: f32 = 2560.0;
 pub const COMPANION_HEIGHT: f32 = 820.0;
@@ -460,7 +460,7 @@ pub fn editor_on_draft_click(card_id: &str, provider: TakeProvider) -> EditPopou
     open_editor(card_id, DRAFTING_PLACEHOLDER, provider)
 }
 
-fn reply_is_status(text: &str) -> bool {
+pub(crate) fn reply_is_status(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.is_empty()
         || trimmed == DRAFTING_PLACEHOLDER
@@ -470,6 +470,9 @@ fn reply_is_status(text: &str) -> bool {
         || trimmed.starts_with("Grok ·")
         || trimmed.starts_with("Muse ")
         || trimmed.starts_with("Agy ")
+        || trimmed.starts_with("cmcd ·")
+        || trimmed.starts_with("cmcd CLI")
+        || trimmed.starts_with("cmcd did not")
 }
 
 /// A finished take replaces Drafting…. Errors stay out of the reply.
@@ -699,10 +702,13 @@ pub enum TakeProvider {
     Vyce,
     Muse,
     Agy,
+    Cmcd,
     Custom,
 }
 
 impl TakeProvider {
+    pub const PICKER: [Self; 4] = [Self::Cmcd, Self::Agy, Self::Muse, Self::Grok];
+
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "treg" => Self::Treg,
@@ -711,21 +717,19 @@ impl TakeProvider {
             "vyce" | "vyce-direct" => Self::Vyce,
             "muse" => Self::Muse,
             "agy" | "antigravity" => Self::Agy,
+            "cmcd" | "commandcode" | "command-code" | "cmdc" => Self::Cmcd,
             "custom" => Self::Custom,
-            _ => Self::Free,
+            _ => Self::Cmcd,
         }
     }
 
     pub fn caption(self) -> &'static str {
         match self {
-            Self::Treg => "Provider · Treg",
-            Self::Free => "Provider · Free",
-            Self::Hermes => "Hermes · Vyce glm-5.3-flash",
             Self::Grok => "Provider · Grok",
-            Self::Vyce => "Vyce · glm-5.3-flash",
             Self::Muse => "Provider · Muse",
             Self::Agy => "Provider · Agy",
-            Self::Custom => "Provider · Custom",
+            // Retired providers resolve to cmcd.
+            _ => "Provider · cmcd",
         }
     }
 
@@ -738,6 +742,7 @@ impl TakeProvider {
             Self::Vyce => "vyce",
             Self::Muse => "muse",
             Self::Agy => "agy",
+            Self::Cmcd => "cmcd",
             Self::Custom => "custom",
         }
     }
@@ -939,7 +944,7 @@ pub fn draft_take(
         TakeProvider::Hermes | TakeProvider::Vyce | TakeProvider::Custom => {
             Ok(super::hermes_draft::hermes_take(config, http, post))
         }
-        TakeProvider::Muse | TakeProvider::Agy => Ok(TakeDraft {
+        TakeProvider::Muse | TakeProvider::Agy | TakeProvider::Cmcd => Ok(TakeDraft {
             text: String::new(),
             source: "offline",
             note: format!(

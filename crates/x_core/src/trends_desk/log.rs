@@ -1,4 +1,4 @@
-//! Termy XL log file. Secrets are stripped before anything is written.
+//! Ignition log file. Secrets are stripped before anything is written.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -64,8 +64,7 @@ pub fn note_exit_reason(reason: &str) {
 pub fn exit_reason() -> String {
     EXIT_REASON
         .lock()
-        .map(|slot| slot.clone())
-        .unwrap_or_default()
+        .map_or_else(|_| String::new(), |slot| slot.clone())
 }
 
 pub fn install_panic_log(root: &Path) {
@@ -95,14 +94,14 @@ pub fn append_desk_log_limited(root: &Path, line: &str, max_bytes: u64) {
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let path = dir.join("termy-xl.log");
+    let path = dir.join("ignition.log");
     if let Ok(meta) = fs::metadata(&path)
         && meta.len() > max_bytes
     {
-        let _ = fs::remove_file(dir.join("termy-xl.log.3"));
-        let _ = fs::rename(dir.join("termy-xl.log.2"), dir.join("termy-xl.log.3"));
-        let _ = fs::rename(dir.join("termy-xl.log.1"), dir.join("termy-xl.log.2"));
-        let _ = fs::rename(&path, dir.join("termy-xl.log.1"));
+        let _ = fs::remove_file(dir.join("ignition.log.3"));
+        let _ = fs::rename(dir.join("ignition.log.2"), dir.join("ignition.log.3"));
+        let _ = fs::rename(dir.join("ignition.log.1"), dir.join("ignition.log.2"));
+        let _ = fs::rename(&path, dir.join("ignition.log.1"));
     }
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
         return;
@@ -136,9 +135,9 @@ mod tests {
         append_desk_log_limited(&dir, "0123456789", 8);
         append_desk_log_limited(&dir, "second-line", 8);
         append_desk_log_limited(&dir, "third-line", 8);
-        assert!(dir.join("logs").join("termy-xl.log").is_file());
-        assert!(dir.join("logs").join("termy-xl.log.1").is_file());
-        assert!(dir.join("logs").join("termy-xl.log.2").is_file());
+        assert!(dir.join("logs").join("ignition.log").is_file());
+        assert!(dir.join("logs").join("ignition.log.1").is_file());
+        assert!(dir.join("logs").join("ignition.log.2").is_file());
         let panic_line = panic_log_line("settings write then boom", "trends_desk/mod.rs:1");
         assert!(panic_line.starts_with("INFO panic:"));
         let exit_line = exit_log_line("window close requested");
@@ -153,7 +152,7 @@ mod tests {
         );
         append_desk_log(&dir, &panic_line);
         append_desk_log(&dir, &exit_line);
-        let kept = std::fs::read_to_string(dir.join("logs").join("termy-xl.log")).unwrap();
+        let kept = std::fs::read_to_string(dir.join("logs").join("ignition.log")).unwrap();
         assert!(kept.contains("INFO panic:"));
         assert!(kept.contains("INFO exit: window close requested"));
         assert!(!kept.contains("super"));

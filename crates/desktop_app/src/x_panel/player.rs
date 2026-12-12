@@ -615,8 +615,8 @@ pub fn engine_step(phase: EnginePhase, step: EngineStep) -> Result<EnginePhase, 
         (Idle, PlaceHost) => Ok(HostReady),
         (HostReady, Play) => Ok(Playing),
         (Idle, Play) => Err("play before the panel surface exists"),
-        (Playing, Stop) | (HostReady, Stop) => Ok(Stopping),
-        (Stopping, Release) | (Released, Stop) | (Released, Release) => Ok(Released),
+        (Playing | HostReady, Stop) => Ok(Stopping),
+        (Stopping | Released, Release) | (Released, Stop) => Ok(Released),
         _ => Err("invalid engine transition"),
     }
 }
@@ -828,10 +828,7 @@ pub fn vlc_candidates(
     out
 }
 
-pub fn select_vlc<'a>(
-    candidates: &'a [PathBuf],
-    exists: impl Fn(&Path) -> bool,
-) -> Option<&'a Path> {
+pub fn select_vlc(candidates: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<&Path> {
     candidates
         .iter()
         .find(|path| exists(path))
@@ -968,13 +965,22 @@ pub fn find_vlc() -> Option<PathBuf> {
 #[cfg(any(windows, target_os = "linux"))]
 fn spawn_vlc(bin: &Path, url: &str) -> Result<Child, String> {
     let args = vlc_playback_args(url).map_err(str::to_string)?;
-    Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let child = command
         .spawn()
-        .map_err(|_| "VLC was found but did not start. Nothing else was opened.".to_string())
+        .map_err(|_| "VLC was found but did not start. Nothing else was opened.".to_string())?;
+    termy_x::io::adopt_helper(&child);
+    Ok(child)
 }
 
 pub fn find_player() -> Option<PathBuf> {
@@ -1156,7 +1162,7 @@ impl VideoPlayer {
 mod vlc_embed {
     use super::{
         DLL_LOAD_FLAGS, EnginePlan, IMAGE_FILE_MACHINE_AMD64, LIBVLC_EVENT_END, LIBVLC_EVENT_ERROR,
-        MediaUrlClass, Rect, client_pixels, engine_files_plan, find_vlc_root, host_child_style,
+        MediaUrlClass, Rect, client_pixels, engine_files_plan, host_child_style,
         libvlc_instance_args, media_url_class, pe_machine,
     };
     use std::ffi::CString;
@@ -1595,15 +1601,12 @@ mod vlc_embed {
             generation,
             slot,
         };
-        match current().lock() {
-            Ok(mut guard) => {
-                *guard = Some(handles);
-                Ok(())
-            }
-            Err(_) => {
-                release_handles(api, handles);
-                Err("VLC's engine could not keep this playback. No window was opened.".into())
-            }
+        if let Ok(mut guard) = current().lock() {
+            *guard = Some(handles);
+            Ok(())
+        } else {
+            release_handles(api, handles);
+            Err("VLC's engine could not keep this playback. No window was opened.".into())
         }
     }
 
@@ -1798,7 +1801,11 @@ mod vlc_embed {
             }
             let rude = wide(std::ffi::OsStr::new("NonRudeHWND"));
             unsafe {
-                SetPropW(host, rude.as_ptr(), 1 as *mut core::ffi::c_void);
+                SetPropW(
+                    host,
+                    rude.as_ptr(),
+                    std::ptr::dangling_mut::<core::ffi::c_void>(),
+                );
             }
             static GEN: AtomicU64 = AtomicU64::new(1);
             let generation = GEN.fetch_add(1, Ordering::Relaxed);
@@ -1983,18 +1990,12 @@ mod vlc_embed {
     }
 
     pub(super) fn engine_ready_for_replay() -> bool {
-        let busy = current()
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(true);
-        let released = reaps()
-            .lock()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .all(|reap| reap.slot.released.load(Ordering::Acquire))
-            })
-            .unwrap_or(false);
+        let busy = current().lock().map_or(true, |guard| guard.is_some());
+        let released = reaps().lock().is_ok_and(|guard| {
+            guard
+                .iter()
+                .all(|reap| reap.slot.released.load(Ordering::Acquire))
+        });
         super::replay_allowed(busy, released)
     }
 
@@ -3161,6 +3162,11 @@ mod win {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
             let child = cmd.spawn().map_err(|e| {
                 hosts().lock().unwrap().remove(&(host as isize));
                 unsafe {
@@ -3169,6 +3175,7 @@ mod win {
                 }
                 format!("could not start mpv ({}): {e}", bin.display())
             })?;
+            termy_x::io::adopt_helper(&child);
             set_player_pid(child.id());
             trace_hwnd(host as isize, "spawn", (x, y, w, h));
             let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

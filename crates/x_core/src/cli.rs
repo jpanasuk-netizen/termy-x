@@ -99,7 +99,7 @@ enum Cmd {
     /// `desk` is the short name agents should call.
     #[command(alias = "desk")]
     TrendsDesk {
-        /// Termy XL data directory. Defaults to the Termy XL app folder, not Termy X AppData.
+        /// Ignition data directory. Defaults to the Ignition app folder, not Termy X AppData.
         #[arg(long, global = true)]
         data_dir: Option<PathBuf>,
         #[command(subcommand)]
@@ -611,9 +611,9 @@ enum TrendsDeskAction {
     },
     /// Add a custom column. Does not search.
     Add { name: String, desc: String },
-    /// Copy one saved Termy XL draft into the Termy X draft file. Does not post.
+    /// Copy one saved Ignition draft into the Termy X draft file. Does not post.
     Handoff {
-        /// Draft id saved in the Termy XL data directory.
+        /// Draft id saved in the Ignition data directory.
         id: String,
     },
     /// Search one column. JSON lists posts. Nothing is posted.
@@ -634,17 +634,17 @@ enum TrendsDeskAction {
         #[arg(long, default_value_t = 3)]
         n: usize,
     },
-    /// List or save Termy XL drafts. Saving does not post.
+    /// List or save Ignition drafts. Saving does not post.
     Drafts {
         #[command(subcommand)]
         action: DeskDrafts,
     },
-    /// Queue a reply draft in Termy XL. Does not post.
+    /// Queue a reply draft in Ignition. Does not post.
     QueueReply {
         /// Status id or URL the draft replies to.
         #[arg(long)]
         tweet: String,
-        /// Reply text stored in the Termy XL draft file.
+        /// Reply text stored in the Ignition draft file.
         #[arg(long)]
         text: String,
     },
@@ -652,7 +652,7 @@ enum TrendsDeskAction {
 
 #[derive(Subcommand, Debug)]
 enum DeskDrafts {
-    /// List drafts saved in the Termy XL data folder.
+    /// List drafts saved in the Ignition data folder.
     List,
     /// Save a draft. A second save for the same tweet replaces it.
     Save {
@@ -740,7 +740,7 @@ fn trends_desk_cmd(
         TrendsDeskAction::Handoff { id } => {
             let drafts = crate::drafts::load_drafts(&crate::trends_desk::drafts_file(&data_root));
             let Some(draft) = crate::drafts::find_draft(&drafts, &id) else {
-                eprintln!("no Termy XL draft `{id}`");
+                eprintln!("no Ignition draft `{id}`");
                 return 2;
             };
             match crate::trends_desk::handoff_draft_to_termy_x(
