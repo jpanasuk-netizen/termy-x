@@ -1160,7 +1160,10 @@ impl TrendsDesk {
             return;
         }
         if key == "x" && mods.shift && (mods.control || mods.platform) {
-            self.toggle_frame(window, cx);
+            // Ctrl+Shift+X inside Ignition hands focus to the regular Termy
+            // window (launching it when closed) — the same chord toggles the
+            // X panel in Termy, so both windows stay one keystroke apart.
+            crate::xl_host::focus_or_launch_termy();
             cx.stop_propagation();
             return;
         }
