@@ -31,7 +31,7 @@ pub(super) fn ignition_dock_width(viewport_width: f32, chrome_beside_dock: f32) 
     if room >= IGNITION_DOCK_PREFERRED {
         IGNITION_DOCK_PREFERRED
     } else {
-        room.max(IGNITION_DOCK_MIN).min(IGNITION_DOCK_PREFERRED)
+        room.clamp(IGNITION_DOCK_MIN, IGNITION_DOCK_PREFERRED)
     }
 }
 
