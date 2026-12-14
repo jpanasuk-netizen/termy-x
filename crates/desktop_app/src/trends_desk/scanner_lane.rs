@@ -99,7 +99,6 @@ impl TrendsDesk {
         self.scanner_busy = true;
         let config = self.config.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        let data_root = self.data_root.clone();
         let own = self.settings.reply_as.clone();
         cx.spawn(async move |this, cx| {
             let outcome = cx
@@ -217,8 +216,7 @@ impl TrendsDesk {
                             spike_alert(&series, post.views < 10_000)
                         {
                             let detail = format!(
-                                "{:.0}/min vs {:.0}/min reference · +{gained} views",
-                                rate, reference
+                                "{rate:.0}/min vs {reference:.0}/min reference · +{gained} views"
                             );
                             push_alert(&mut alerts, &card_id, &url, "spike", detail, now);
                         }
