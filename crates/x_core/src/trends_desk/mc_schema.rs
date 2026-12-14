@@ -784,10 +784,7 @@ pub fn published_since(root: &Path, since_unix: i64) -> Vec<(String, String, Str
 
 /// A tracked post's snapshot series: (unix, views, likes, reposts, replies),
 /// oldest first.
-pub fn metrics_for_card(
-    root: &Path,
-    card_id: &str,
-) -> Vec<(i64, i64, i64, i64, i64)> {
+pub fn metrics_for_card(root: &Path, card_id: &str) -> Vec<(i64, i64, i64, i64, i64)> {
     let mut out = Vec::new();
     let Ok(conn) = open(root) else {
         return out;
