@@ -1451,6 +1451,7 @@ impl Render for TrendsDesk {
 
 mod chrome;
 mod desk_loops;
+mod scanner_lane;
 #[path = "../xl_agents.rs"]
 mod xl_agents;
 #[path = "../xl_autoscroll.rs"]
@@ -1459,11 +1460,10 @@ mod xl_autoscroll;
 mod xl_ignition_view;
 #[path = "../xl_loop.rs"]
 pub(crate) mod xl_loop;
-#[path = "../xl_scanner_view.rs"]
-mod xl_scanner_view;
-mod scanner_lane;
 #[path = "../xl_media.rs"]
 mod xl_media;
 #[path = "../xl_post_studio.rs"]
 mod xl_post_studio;
+#[path = "../xl_scanner_view.rs"]
+mod xl_scanner_view;
 pub(crate) use chrome::{HintView, button, page_button};

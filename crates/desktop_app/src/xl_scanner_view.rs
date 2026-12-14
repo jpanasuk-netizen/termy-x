@@ -1,12 +1,14 @@
 //! The Scanner tab: velocity outliers from the last scan, plus the
 //! own-post tracker panel (alerts, pace, CSV export).
 
-use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui_kit::{
+    Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px, rgb,
+};
 use termy_x::trends_desk::{ScannerCard, TrackerAlert};
 
-use super::design::*;
-use super::button;
 use super::TrendsDesk;
+use super::button;
+use super::design::*;
 
 fn heading(text: &str) -> gpui_kit::AnyElement {
     div()
@@ -37,7 +39,10 @@ fn hint(text: &str) -> gpui_kit::AnyElement {
         .into_any_element()
 }
 
-fn scanner_card_row(card: &ScannerCard, cx: &mut Context<super::TrendsDesk>) -> gpui_kit::AnyElement {
+fn scanner_card_row(
+    card: &ScannerCard,
+    cx: &mut Context<super::TrendsDesk>,
+) -> gpui_kit::AnyElement {
     let url = card.url.clone();
     let age = super::xl_ignition_view::age_label(
         (termy_x::time::unix_now() - card.created_at.parse::<i64>().unwrap_or(0)).max(0),

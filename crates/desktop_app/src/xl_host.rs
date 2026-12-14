@@ -323,7 +323,7 @@ fn termy_hwnd_by_scan() -> windows::Win32::Foundation::HWND {
             let _ = String::from_utf16_lossy(&title_buf[..len.max(0) as usize]);
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-            if !image_of(pid).map_or(true, |image| {
+            if !image_of(pid).is_none_or(|image| {
                 let lower = image.replace('/', "\\").to_ascii_lowercase();
                 let name = lower.rsplit('\\').next().unwrap_or(&lower);
                 name.contains("ignition") || name.contains("trends_desk")
@@ -334,7 +334,7 @@ fn termy_hwnd_by_scan() -> windows::Win32::Foundation::HWND {
                     right: 0,
                     bottom: 0,
                 };
-                if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 && window_is_termy(hwnd) {
+                if unsafe { GetWindowRect(hwnd, &mut rect) != 0 && window_is_termy(hwnd) } {
                     bag.hwnd = hwnd;
                     return 0;
                 }

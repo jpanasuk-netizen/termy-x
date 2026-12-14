@@ -55,15 +55,16 @@ pub fn rank_by_velocity(
         if seen.contains(&post.id) || post.id.is_empty() || post.url.is_empty() {
             continue;
         }
-        if !own.is_empty() && post.author.trim().trim_start_matches('@').eq_ignore_ascii_case(own)
+        if !own.is_empty()
+            && post
+                .author
+                .trim()
+                .trim_start_matches('@')
+                .eq_ignore_ascii_case(own)
         {
             continue;
         }
-        let Some(created) = post
-            .created_at
-            .as_deref()
-            .and_then(parse_created_at)
-        else {
+        let Some(created) = post.created_at.as_deref().and_then(parse_created_at) else {
             continue;
         };
         let age_secs = now_unix - created;
@@ -199,10 +200,7 @@ const MILESTONE_VIEWS: u64 = 10_000;
 /// accounts use 5/min and 25 new. The fake-spike guard recomputes against
 /// the last interval where the count actually changed when the previous
 /// interval gained 0 views.
-pub fn spike_alert(
-    points: &[MetricPoint],
-    small_account: bool,
-) -> Option<(f64, f64, u64)> {
+pub fn spike_alert(points: &[MetricPoint], small_account: bool) -> Option<(f64, f64, u64)> {
     if points.len() < 2 {
         return None;
     }
@@ -236,7 +234,11 @@ pub fn spike_alert(
         (reference.iter().sum::<f64>() / reference.len() as f64).max(1.0)
     };
 
-    let (min_rate, min_new) = if small_account { (5.0, 25u64) } else { (20.0, 100u64) };
+    let (min_rate, min_new) = if small_account {
+        (5.0, 25u64)
+    } else {
+        (20.0, 100u64)
+    };
     if gained >= min_new && rate >= min_rate && rate >= 2.0 * reference_rate {
         Some((rate, reference_rate, gained))
     } else {
@@ -488,7 +490,7 @@ mod tests {
         // A checkpoint at `hours` after posting sits (24 - hours) hours
         // before now: 6h -> 1080, 12h -> 720 minutes ago.
         let points = vec![
-            point(24 * 60 - 20, 0),   // first read 20m after posting -> partial
+            point(24 * 60 - 20, 0),           // first read 20m after posting -> partial
             point((24 - 3) * 60 + 40, 3_600), // 40m past the 3h checkpoint -> blank
             point(20 * 60, 3_900),
             point((24 - 6) * 60 - 3, 4_200), // 3m before the 6h checkpoint
@@ -497,7 +499,13 @@ mod tests {
             point((24 - 12) * 60 - 357, 4_800), // ~6h checkpoint age minus 3m
             point(0, 5_000),
         ];
-        let summary = summary_24h("c1", "https://x.com/a/status/1", posted, &points, (50, 5, 2));
+        let summary = summary_24h(
+            "c1",
+            "https://x.com/a/status/1",
+            posted,
+            &points,
+            (50, 5, 2),
+        );
         assert_eq!(summary.views, 5_000);
         assert_eq!(summary.checkpoints[0], None); // 1h: nothing within 10m
         assert_eq!(summary.checkpoints[1], None); // 3h: nearest row is 40m off

@@ -11,8 +11,8 @@ use std::sync::atomic::AtomicBool;
 use gpui_kit::Context;
 use termy_x::io::SystemRunner;
 use termy_x::trends_desk::{
-    MetricPoint, OpenCliDesk, ScannerCard, TrackerAlert, load_seen, save_seen, save_tracker_alerts,
-    spike_alert, milestone_alert, rank_by_velocity, tracker_csv_rows,
+    MetricPoint, OpenCliDesk, ScannerCard, TrackerAlert, load_seen, milestone_alert,
+    rank_by_velocity, save_seen, save_tracker_alerts, spike_alert, tracker_csv_rows,
 };
 
 use super::TrendsDesk;
@@ -99,7 +99,6 @@ impl TrendsDesk {
         self.scanner_busy = true;
         let config = self.config.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        let data_root = self.data_root.clone();
         let own = self.settings.reply_as.clone();
         cx.spawn(async move |this, cx| {
             let outcome = cx
@@ -127,14 +126,8 @@ impl TrendsDesk {
                 desk.scanner_busy = false;
                 let (fetched, scanned, last_error) = outcome;
                 let mut seen = load_seen(&desk.data_root);
-                let cards = rank_by_velocity(
-                    fetched,
-                    termy_x::time::unix_now(),
-                    &seen,
-                    &own,
-                    1_000,
-                    10,
-                );
+                let cards =
+                    rank_by_velocity(fetched, termy_x::time::unix_now(), &seen, &own, 1_000, 10);
                 if !cards.is_empty() {
                     for card in &cards {
                         seen.insert(card.id.clone());
@@ -186,7 +179,10 @@ impl TrendsDesk {
                         let points: Vec<MetricPoint> =
                             termy_x::trends_desk::mc_schema::metrics_for_card(&data_root, &card_id)
                                 .into_iter()
-                                .map(|(unix, views, _, _, _)| MetricPoint { unix, views: views.max(0) as u64 })
+                                .map(|(unix, views, _, _, _)| MetricPoint {
+                                    unix,
+                                    views: views.max(0) as u64,
+                                })
                                 .collect();
                         let due = match points.last() {
                             Some(last) => now - last.unix >= RECHECK_QUIET_SECS,
@@ -220,15 +216,14 @@ impl TrendsDesk {
                             spike_alert(&series, post.views < 10_000)
                         {
                             let detail = format!(
-                                "{:.0}/min vs {:.0}/min reference · +{gained} views",
-                                rate, reference
+                                "{rate:.0}/min vs {reference:.0}/min reference · +{gained} views"
                             );
                             push_alert(&mut alerts, &card_id, &url, "spike", detail, now);
                         }
                         if let Some(views) = milestone_alert(&series) {
-                            let already = alerts.iter().any(|alert| {
-                                alert.card_id == card_id && alert.kind == "milestone"
-                            });
+                            let already = alerts
+                                .iter()
+                                .any(|alert| alert.card_id == card_id && alert.kind == "milestone");
                             if !already {
                                 push_alert(
                                     &mut alerts,
@@ -285,9 +280,9 @@ fn push_alert(
 ) {
     // One spike per post per hour, per the doc; milestones are keyed above.
     if kind == "spike"
-        && alerts
-            .iter()
-            .any(|alert| alert.card_id == card_id && alert.kind == "spike" && now - alert.at_unix < 3_600)
+        && alerts.iter().any(|alert| {
+            alert.card_id == card_id && alert.kind == "spike" && now - alert.at_unix < 3_600
+        })
     {
         return;
     }

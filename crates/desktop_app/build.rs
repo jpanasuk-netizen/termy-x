@@ -207,12 +207,7 @@ fn main() {
                 .map(|name| name == "ignition")
                 .unwrap_or(false);
             let (description, product, original, internal) = if ignition {
-                (
-                    "Ignition",
-                    "Ignition",
-                    "ignition.exe",
-                    "ignition",
-                )
+                ("Ignition", "Ignition", "ignition.exe", "ignition")
             } else {
                 ("Termy", "Termy", "termy.exe", "termy")
             };

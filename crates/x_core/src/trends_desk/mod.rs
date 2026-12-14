@@ -15,8 +15,6 @@ pub mod db;
 mod desk_cmd;
 mod domain;
 mod fetch;
-#[path = "scanner.rs"]
-pub mod scanner;
 pub mod formats;
 mod grok_take;
 mod growth;
@@ -34,6 +32,8 @@ pub mod post_studio;
 mod repost;
 mod retry;
 pub mod rewrite;
+#[path = "scanner.rs"]
+pub mod scanner;
 mod sent;
 mod signal_weights;
 mod snap;
@@ -108,11 +108,9 @@ pub use fetch::{
     post_quote_opencli, post_reply_opencli, post_tweet_opencli, prepare_draft, prepare_draft_file,
     refuse_unsafe_cli_name, run_topics, search_args,
 };
-pub use formats::{FormatGuard, active_take_format, bind_take_format_for_post, reply_format_hint, parse_format_picks_msg};
-pub use scanner::{
-    DaySummary, MetricPoint, ScannerCard, TrackerAlert, append_format_card, load_seen,
-    load_tracker_alerts, milestone_alert, rank_by_velocity, save_seen, save_tracker_alerts,
-    spike_alert, summary_24h, tracker_csv_rows,
+pub use formats::{
+    FormatGuard, active_take_format, bind_take_format_for_post, parse_format_picks_msg,
+    reply_format_hint,
 };
 pub use grok_take::{
     GrokModel, bind_grok_model, bind_grok_stream, parse_grok_models, refresh_grok_models,
@@ -161,6 +159,11 @@ pub use post_studio::*;
 pub use retry::{
     RETRY_BACKOFF, VYCE_RETRYING, bind_retry_notice, flatten_error, is_retryable, retry_result,
     vyce_busy_line,
+};
+pub use scanner::{
+    DaySummary, MetricPoint, ScannerCard, TrackerAlert, append_format_card, load_seen,
+    load_tracker_alerts, milestone_alert, rank_by_velocity, save_seen, save_tracker_alerts,
+    spike_alert, summary_24h, tracker_csv_rows,
 };
 pub use sent::{chicago_offset_secs, chicago_ymd, sent_today_and_total};
 pub use signal_weights::{
