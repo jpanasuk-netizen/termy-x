@@ -334,7 +334,7 @@ fn termy_hwnd_by_scan() -> windows::Win32::Foundation::HWND {
                     right: 0,
                     bottom: 0,
                 };
-                if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 && window_is_termy(hwnd) {
+                if unsafe { GetWindowRect(hwnd, &mut rect) != 0 && window_is_termy(hwnd) } {
                     bag.hwnd = hwnd;
                     return 0;
                 }
