@@ -9,10 +9,9 @@
 //! this exercises incremental damage tracking without rendering any cells.
 //!
 //! This source only uses public APIs shared with baseline 64945371, so compile
-//! the identical file against each revision's release library when comparing:
-//! rustc --edition=2024 -O terminal_facade_bench.rs \
-//!   --extern termy_core=/path/to/libtermy_core.rlib \
-//!   -L dependency=/path/to/release/deps -o terminal_facade_bench
+//! the identical file against each revision's release library when comparing.
+//! The workflow reads the rlib path, any companion rmeta path, and the
+//! dependency search paths from `cargo build --message-format=json`.
 //! Select a historical backend in the process environment, outside this helper.
 //! Run saved binaries sequentially in alternating order after all builds finish.
 //! Use terminal_engine_bench separately for allocation and retained-heap checks.

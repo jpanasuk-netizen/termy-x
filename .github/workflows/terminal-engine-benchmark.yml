@@ -195,11 +195,72 @@ jobs:
             checkout="$GITHUB_WORKSPACE/$label"
             (
               cd "$checkout"
-              cargo build --locked --release -p termy_core --lib
+              cargo build --locked --release -p termy_core --lib \
+                --message-format=json-render-diagnostics \
+                > "$REPORT_DIR/cargo-$label.jsonl"
             ) 2>&1 | tee "$REPORT_DIR/build-$label.log"
+            mapfile -t rustc_args < <(
+              python3 - "$REPORT_DIR/cargo-$label.jsonl" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          messages = []
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              try:
+                  message = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if message.get("reason") == "compiler-artifact":
+                  messages.append(message)
+
+          artifact = None
+          for message in messages:
+              if message.get("target", {}).get("name") != "termy_core":
+                  continue
+              if any(Path(name).suffix == ".rlib" for name in message.get("filenames", [])):
+                  artifact = message
+                  break
+          if artifact is None:
+              raise SystemExit("no termy_core rlib in Cargo output")
+
+          rlibs = [Path(name) for name in artifact["filenames"] if Path(name).suffix == ".rlib"]
+          preferred = [p for p in rlibs if p.name == "libtermy_core.rlib"]
+          if len(preferred) == 1:
+              rlib = preferred[0]
+          elif len(rlibs) == 1:
+              rlib = rlibs[0]
+          else:
+              raise SystemExit(f"expected one termy_core rlib, got {rlibs}")
+
+          rmetas = sorted(
+              Path(name)
+              for name in artifact["filenames"]
+              if Path(name).suffix == ".rmeta" and Path(name).name.startswith("libtermy_core")
+          )
+          if len(rmetas) > 1:
+              raise SystemExit(f"expected at most one termy_core rmeta, got {rmetas}")
+
+          args = ["--extern", f"termy_core={rlib}"]
+          for rmeta in rmetas:
+              args.extend(["--extern", f"termy_core={rmeta}"])
+
+          dependency_dirs = set()
+          for message in messages:
+              for name in message.get("filenames", []):
+                  p = Path(name)
+                  if p.suffix in {".rlib", ".rmeta", ".so", ".dylib", ".dll"}:
+                      dependency_dirs.add(str(p.parent))
+          if not dependency_dirs:
+              raise SystemExit("no Rust dependency artifacts in Cargo output")
+          for directory in sorted(dependency_dirs):
+              args.extend(["-L", f"dependency={directory}"])
+
+          print("\n".join(args))
+          PY
+            )
             rustc --edition=2024 -O "$source" \
-              --extern "termy_core=$checkout/target/release/libtermy_core.rlib" \
-              -L "dependency=$checkout/target/release/deps" \
+              "${rustc_args[@]}" \
               -o "$REPORT_DIR/$label" \
               2>&1 | tee "$REPORT_DIR/helper-$label.log"
           done
