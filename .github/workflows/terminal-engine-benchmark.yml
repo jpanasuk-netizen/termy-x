@@ -199,11 +199,8 @@ jobs:
                 --message-format=json-render-diagnostics \
                 > "$REPORT_DIR/cargo-$label.jsonl"
             ) 2>&1 | tee "$REPORT_DIR/build-$label.log"
-            rustc_args=()
-            while IFS= read -r arg; do
-              rustc_args+=("$arg")
-            done < <(
-              python3 - "$REPORT_DIR/cargo-$label.jsonl" <<'PY'
+            python3 - "$REPORT_DIR/cargo-$label.jsonl" \
+              > "$REPORT_DIR/rustc-$label.args" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -261,7 +258,10 @@ jobs:
 
           print("\n".join(args))
           PY
-            )
+            rustc_args=()
+            while IFS= read -r arg; do
+              rustc_args+=("$arg")
+            done < "$REPORT_DIR/rustc-$label.args"
             rustc --edition=2024 -O "$source" \
               "${rustc_args[@]}" \
               -o "$REPORT_DIR/$label" \
