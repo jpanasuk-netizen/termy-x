@@ -16,7 +16,7 @@ Release packaging is rooted in `scripts/`. GitHub release workflows should call 
 
 The app version used by packaging scripts comes from `crates/desktop_app/Cargo.toml` unless an explicit version is passed.
 
-Pre-release tags such as `v1.0.0-rc.1` are supported. Artifact file names keep the tag as is, while the Linux deb and RPM package versions become `1.0.0~rc.1`, so package managers order the pre-release before `1.0.0`. Publish pre-releases with GitHub's pre-release flag. A non-prerelease release is held out of Latest while the builds run and is marked Latest only after every artifact is attached. The in-app version still comes from `crates/desktop_app/Cargo.toml`. AUR and winget publishing are not done from this fork; those packages belong to the upstream project.
+Pre-release tags such as `v1.0.0-rc.1` are supported. Artifact file names keep the tag as is, while the Linux deb and RPM package versions become `1.0.0~rc.1`, so package managers order the pre-release before `1.0.0`. Publish pre-releases with GitHub's pre-release flag. A non-prerelease release is marked pre-release while the builds run (so it is held out of Latest) and is marked Latest only after every artifact is attached. The in-app version still comes from `crates/desktop_app/Cargo.toml`. AUR and winget publishing are not done from this fork; those packages belong to the upstream project.
 
 ## Update installation
 
