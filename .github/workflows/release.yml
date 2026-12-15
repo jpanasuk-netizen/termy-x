@@ -32,6 +32,27 @@ env:
   APPIMAGETOOL_X86_64_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 jobs:
+  # A non-prerelease release becomes Latest as soon as it is published. Hold it
+  # out of Latest until every build passes and the files are attached below.
+  # If a build fails, the previous release stays Latest.
+  withdraw-latest:
+    name: Hold release out of Latest while builds run
+    if: github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Clear Latest until artifacts are attached
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: context.payload.release.id,
+              make_latest: "false"
+            });
+
   build-dmg:
     name: Build ${{ matrix.arch }} DMG
     runs-on: ${{ matrix.runner }}
@@ -404,3 +425,16 @@ jobs:
           fi
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" --clobber "${files[@]}"
+
+      - name: Mark release as latest
+        if: ${{ !github.event.release.prerelease }}
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: context.payload.release.id,
+              prerelease: false,
+              make_latest: "true"
+            });

@@ -3,15 +3,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lassejlv/termy/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lassejlv/termy?style=flat-square&color=7aa2f7&labelColor=16161e" /></a>
-  <a href="https://github.com/lassejlv/termy/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/lassejlv/termy?style=flat-square&color=9ece6a&labelColor=16161e" /></a>
+  <a href="https://github.com/jpanasuk-netizen/termy-x/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/jpanasuk-netizen/termy-x?style=flat-square&color=7aa2f7&labelColor=16161e" /></a>
+  <a href="https://github.com/jpanasuk-netizen/termy-x/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/jpanasuk-netizen/termy-x?style=flat-square&color=9ece6a&labelColor=16161e" /></a>
   <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-c0caf5?style=flat-square&labelColor=16161e" /></a>
 </p>
 
 <p align="center">
-  <a href="https://termy.sh/download"><strong>Download</strong></a> ·
-  <a href="https://termy.sh/docs"><strong>Documentation</strong></a> ·
-  <a href="https://github.com/lassejlv/termy/releases"><strong>Releases</strong></a> ·
+  <a href="https://github.com/jpanasuk-netizen/termy-x/releases/latest"><strong>Download</strong></a> ·
+  <a href="./docs/README.md"><strong>Docs</strong></a> ·
+  <a href="https://github.com/jpanasuk-netizen/termy-x/releases"><strong>Releases</strong></a> ·
   <a href="./CONTRIBUTING.md"><strong>Contribute</strong></a>
 </p>
 
@@ -28,20 +28,12 @@ Termy is a fast, native terminal for macOS, Linux, and Windows. It combines GPU-
 The public repository is [github.com/jpanasuk-netizen/termy-x](https://github.com/jpanasuk-netizen/termy-x).
 Anyone can clone it, download the source archive, and fork it.
 
-`sh
+```sh
 git clone https://github.com/jpanasuk-netizen/termy-x.git
-`
+```
 
-The validated app tree landed on main is 7154b8a56cecedb2b12b1e24bfd7bc8292948c98
-(ci/action-acks-371f0d80), including the release-workflow fix from
-371f0d80db04b7f97ee3344452cb8ce4f6c8cc65. Tag 1.0.0-rc.11 marks this release.
-Tag 1.0.0-rc.10 remains e21ecf156b2158b696f56cf4392e1b8417d7bcc0 and is not moved.
-Source archives:
-
-- https://github.com/jpanasuk-netizen/termy-x/archive/refs/heads/main.tar.gz
-- https://github.com/jpanasuk-netizen/termy-x/archive/refs/heads/ci/action-acks-371f0d80.tar.gz
-- https://github.com/jpanasuk-netizen/termy-x/archive/refs/tags/v1.0.0-rc.11.tar.gz
-- https://github.com/jpanasuk-netizen/termy-x/archive/refs/tags/v1.0.0-rc.10.tar.gz
+Download the source as a tar.gz from [main](https://github.com/jpanasuk-netizen/termy-x/archive/refs/heads/main.tar.gz),
+or browse the tags and installers on [GitHub Releases](https://github.com/jpanasuk-netizen/termy-x/releases).
 
 The source license is the MIT license in [LICENSE](./LICENSE), copyright 2026 Lasse Vestergaard.
 That copyright and license are unchanged.
@@ -54,17 +46,17 @@ Setup is not offered.
 
 ## Install
 
-Download the latest build from **[termy.sh/download](https://termy.sh/download)** or browse every artifact on **[GitHub Releases](https://github.com/lassejlv/termy/releases)**.
+Download the latest build from **[GitHub Releases](https://github.com/jpanasuk-netizen/termy-x/releases/latest)**. Each release lists the files for Linux, macOS, and Windows.
 
-macOS DMGs from v0.2.75 onward are signed and notarized. Open the DMG and drag
-Termy to `/Applications`. See [macOS troubleshooting](https://termy.sh/docs/getting-started/troubleshooting)
-if the app still does not open.
+Open the DMG and drag Termy to `/Applications`. Builds are signed and notarized
+only when Apple signing credentials are configured for the build; unsigned
+builds may show a warning. If macOS will not open the app, right-click Termy in
+Applications and choose **Open**.
 
-On Windows, run `Termy-<version>-windows-x64-Setup.exe` (or the `arm64` one on
-ARM64 PCs). It installs for the current user without an administrator prompt;
-pass `/ALLUSERS` or pick **Install for all users** to install under Program
-Files. See the [installation guide](https://termy.sh/docs/getting-started/installation#windows)
-for SmartScreen and winget notes.
+On Windows, run `Termy-<version>-windows-x64-Setup.exe`. Windows ARM64 Setup
+is not offered. It installs for the current user without an administrator
+prompt; pass `/ALLUSERS` or pick **Install for all users** to install under
+Program Files.
 
 ### Video on Windows
 
@@ -121,7 +113,7 @@ Termy is a Rust workspace. Build and launch the desktop app with:
 cargo run --release -p termy
 ```
 
-See the [installation guide](https://termy.sh/docs/getting-started/installation) for platform-specific steps.
+See [Release Packaging](./docs/architecture/release-packaging.md) for how the installers are built.
 
 ## What you can shape
 
@@ -134,7 +126,7 @@ Termy keeps its behavior in plain configuration rather than burying it in hidden
 | Workspace | Tabs, split panes, tasks, reusable layouts, and working directories |
 | Sessions | Local shells and optional tmux-backed sessions |
 
-Start with [Customize Termy](https://termy.sh/docs/customize) or use the complete [configuration reference](https://termy.sh/docs/reference/configuration-reference).
+See the [contributor documentation](./docs/README.md) and [development guide](./docs/development.md).
 
 ## Architecture
 
@@ -309,5 +301,5 @@ In the X panel Help tab, **Account sync (optional)** takes an email and password
 Contributions are welcome. Keep changes scoped, run the nearest validation command, and preserve the boundaries documented in the architecture guide.
 
 <p align="center">
-  <sub>MIT licensed · Built in Rust · <a href="https://termy.sh">termy.sh</a></sub>
+  <sub>MIT licensed · Built in Rust · Fork of Termy by Lasse Vestergaard</sub>
 </p>

@@ -1,12 +1,22 @@
 [package]
 name = "termy"
 default-run = "termy"
-version = "1.0.0-rc.13"
+version = "1.0.0-rc.16"
 edition = "2024"
 
 [package.metadata]
 
 [package.metadata.bundle]
+name = "Termy"
+identifier = "com.lassevestergaard.termy"
+short_description = "Minimal GPUI-powered terminal"
+category = "Developer Tool"
+icon = ["../../assets/termy.icns"]
+
+# The package has other binaries (ignition, x_panel_preview). cargo-bundle
+# picks the first bin target it finds, so build-dmg.sh passes --bin termy.
+# cargo-bundle 0.12 reads this table for that flag instead of the one above.
+[package.metadata.bundle.bin.termy]
 name = "Termy"
 identifier = "com.lassevestergaard.termy"
 short_description = "Minimal GPUI-powered terminal"
