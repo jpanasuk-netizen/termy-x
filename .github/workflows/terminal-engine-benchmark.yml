@@ -199,7 +199,10 @@ jobs:
                 --message-format=json-render-diagnostics \
                 > "$REPORT_DIR/cargo-$label.jsonl"
             ) 2>&1 | tee "$REPORT_DIR/build-$label.log"
-            mapfile -t rustc_args < <(
+            rustc_args=()
+            while IFS= read -r arg; do
+              rustc_args+=("$arg")
+            done < <(
               python3 - "$REPORT_DIR/cargo-$label.jsonl" <<'PY'
           import json
           import sys
