@@ -99,12 +99,22 @@ pub fn build() {
 }
 
 /// `target/[<triple>/]<profile>`, where cargo puts termy.exe.
+///
+/// Cargo 1.100 moved build-script output from
+/// `target/<profile>/build/<crate>-<hash>/out` to
+/// `target/<profile>/build/<crate>/<hash>/out`. The parent of the `build`
+/// directory is the profile directory in both layouts.
 fn exe_dir(out_dir: &Path) -> PathBuf {
     out_dir
         .ancestors()
-        .nth(3)
-        .expect("OUT_DIR is target/<profile>/build/<crate>/out")
-        .to_path_buf()
+        .find_map(|dir| {
+            if dir.file_name().and_then(|name| name.to_str()) == Some("build") {
+                dir.parent().map(Path::to_path_buf)
+            } else {
+                None
+            }
+        })
+        .expect("OUT_DIR is inside the Cargo build directory")
 }
 
 fn extract_package(package: &Package, out_dir: &Path) -> PathBuf {

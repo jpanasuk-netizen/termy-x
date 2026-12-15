@@ -341,7 +341,7 @@ fi
 
 log "Building $APP_NAME v$VERSION for $ARCH ($TARGET)"
 (cd "$REPO_ROOT" && cargo build --release --target "$TARGET" -p termy -p termy_cli)
-(cd "$REPO_ROOT" && cargo bundle --release --format osx --target "$TARGET" --package termy)
+(cd "$REPO_ROOT" && cargo bundle --release --format osx --target "$TARGET" --package termy --bin termy)
 
 APP_PATH="$TARGET_RELEASE_DIR/bundle/osx/$APP_NAME.app"
 if [[ ! -d "$APP_PATH" ]]; then

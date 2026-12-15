@@ -172,11 +172,7 @@ in-app updater passes `/CURRENTUSER` or `/ALLUSERS` to match where the running
 
 ### winget
 
-`packaging/winget/` holds manifest templates for the `lassejlv.Termy` package.
-The first version has to be submitted to
-[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) by hand (see
-`packaging/winget/README.md`). After that, the *Publish to winget* job in
-`.github/workflows/finalize-stable-release.yml` opens an update pull request
-for every stable release. It needs a `WINGET_TOKEN` secret: a classic GitHub
-token with `public_repo` scope for the repository owner's account, which must
-have a fork of `microsoft/winget-pkgs`. Without the secret the job is skipped.
+`packaging/winget/` holds manifest templates for the upstream `lassejlv.Termy`
+package. This fork does not publish to winget or AUR; those packages belong to
+the upstream project. See `packaging/winget/README.md` for the manual upstream
+submission steps.

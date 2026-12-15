@@ -137,7 +137,6 @@ require_path "scripts/check-platform-builds.sh"
 require_path "scripts/README.md"
 require_path "docs/architecture/project-layout.md"
 require_path "docs/architecture/release-packaging.md"
-require_path ".github/workflows/finalize-stable-release.yml"
 
 while IFS= read -r manifest; do
   crate_dir="$(dirname "$manifest")"
@@ -185,15 +184,12 @@ require_pattern 'termy-xcli.exe' \
 require_pattern "if: github.event_name == 'release'" \
   ".github/workflows/release.yml" \
   "artifact attachment must run only for a published release"
-require_pattern 'types: \[released\]' \
-  ".github/workflows/finalize-stable-release.yml" \
-  "stable release finalization must run for initial stable releases and prerelease promotions"
-require_pattern 'Termy-\$\{tag\}-linux-x86_64\.tar\.gz' \
-  ".github/workflows/finalize-stable-release.yml" \
-  "stable release finalization must wait for the AUR source asset"
-require_pattern 'createWorkflowDispatch' \
-  ".github/workflows/finalize-stable-release.yml" \
-  "stable release finalization must trigger the AUR workflow"
+require_pattern 'make_latest: "false"' \
+  ".github/workflows/release.yml" \
+  "release workflow must hold a new release out of Latest until artifacts attach"
+require_pattern 'name: Mark release as latest' \
+  ".github/workflows/release.yml" \
+  "release workflow must mark the release Latest only after artifacts attach"
 forbid_pattern 'name: Trigger AUR publish' \
   ".github/workflows/release.yml" \
   "artifact publishing must not race stable release finalization"
