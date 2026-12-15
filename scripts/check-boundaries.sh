@@ -184,7 +184,7 @@ require_pattern 'termy-xcli.exe' \
 require_pattern "if: github.event_name == 'release'" \
   ".github/workflows/release.yml" \
   "artifact attachment must run only for a published release"
-require_pattern 'make_latest: "false"' \
+require_pattern 'name: Mark release as pre-release until artifacts are attached' \
   ".github/workflows/release.yml" \
   "release workflow must hold a new release out of Latest until artifacts attach"
 require_pattern 'name: Mark release as latest' \
